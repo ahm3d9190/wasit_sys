@@ -25,6 +25,26 @@ export function registerPublicRoutes(router: express.Router): void {
     lockMs: 15 * 60 * 1000,
   });
 
+  // The legacy `general` QR token never expires. Operators can now disable it
+  // or give it an explicit expiry without changing existing printed QR codes.
+  const isGeneralIntakeAllowed = (): boolean => {
+    if (process.env.DISABLE_GENERAL_INTAKE === "true") return false;
+    const expiresAt = (process.env.GENERAL_INTAKE_EXPIRES_AT || "").trim();
+    if (expiresAt) {
+      const ms = new Date(expiresAt).getTime();
+      if (Number.isFinite(ms) && Date.now() > ms) return false;
+    }
+    return true;
+  };
+
+  // Candidate tracking is unauthenticated and can be probed with passport
+  // numbers, so it must be rate limited to prevent enumeration/brute force.
+  const trackingInquiryLimiter = new BruteForceLimiter({
+    maxAttempts: 20,
+    windowMs: 10 * 60 * 1000,
+    lockMs: 15 * 60 * 1000,
+  });
+
   // Public QR Intake Metadata (Zero sensitive data)
   router.get("/public/intake/:token", (req, res, next) => {
     try {
@@ -33,7 +53,7 @@ export function registerPublicRoutes(router: express.Router): void {
       const tokenRecord = (store.intakeTokens || []).find(
         (t) => t.token === rawToken && t.active
       );
-      const isDefaultGeneral = rawToken === "general";
+      const isDefaultGeneral = rawToken === "general" && isGeneralIntakeAllowed();
       if (!tokenRecord && !isDefaultGeneral) {
         throw new NotFoundError("رابط الاستقبال غير صالح أو منتهي الصلاحية");
       }
@@ -69,7 +89,7 @@ export function registerPublicRoutes(router: express.Router): void {
       const tokenRecord = (store.intakeTokens || []).find(
         (t) => t.token === rawToken && t.active
       );
-      if (!tokenRecord && rawToken !== "general") {
+      if (!tokenRecord && (rawToken !== "general" || !isGeneralIntakeAllowed())) {
         throw new NotFoundError("رابط الاستقبال غير صالح");
       }
 
@@ -213,6 +233,18 @@ export function registerPublicRoutes(router: express.Router): void {
   // Privacy-Safe Smart Tracking Inquiry (Token or Passport Number — zero phones/notes/client data)
   router.get("/public/track", (req, res, next) => {
     try {
+      const ip = getClientIp(req);
+      const limit = trackingInquiryLimiter.check(ip, "public-track");
+      if (limit.blocked) {
+        throw new AppError(
+          "تم تجاوز الحد المسموح لاستعلامات التتبع. يرجى المحاولة لاحقاً.",
+          429,
+          undefined,
+          "RATE_LIMITED"
+        );
+      }
+      trackingInquiryLimiter.recordFailure(ip, "public-track");
+
       const token = String(req.query.token || "").trim();
       const passport = String(req.query.passport || "").trim();
       if (!token && !passport) {

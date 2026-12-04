@@ -32,8 +32,10 @@ export function scrubSensitiveText(input: string, options?: { maskPhones?: boole
     out = out.replace(/\+\d{10,15}\b/g, (match) => `••••••${match.slice(-2)}`);
   }
 
-  // Mask scrypt/sha256 password hashes and bearer/API tokens
+  // Mask scrypt/sha256 password hashes, DB URIs, JWTs, and bearer/API tokens
   out = out.replace(/(?:scrypt|sha256)\$[a-f0-9]+\$[a-f0-9]+/gi, "[REDACTED_HASH]");
+  out = out.replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, "[REDACTED_DB_URI]");
+  out = out.replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED_JWT]");
   out = out.replace(/\bAIza[0-9A-Za-z_-]{25,}\b/g, "[REDACTED_KEY]");
   out = out.replace(/\bsk-(?:or-v1-)?[0-9A-Za-z_-]{20,}\b/g, "[REDACTED_KEY]");
   out = out.replace(/Bearer\s+[A-Za-z0-9._-]{16,}/gi, "Bearer [REDACTED_TOKEN]");
@@ -79,6 +81,16 @@ const FORBIDDEN_KEYS = new Set([
   "vaultKey",
   "totpCode",
   "totpSecret",
+  "jwtSecret",
+  "sessionToken",
+  "databaseUrl",
+  "connectionString",
+  "noiseKey",
+  "signedIdentityKey",
+  "signedPreKey",
+  "advSecretKey",
+  "registrationId",
+  "creds",
 ]);
 
 const PHONE_KEYS = new Set([
@@ -146,4 +158,44 @@ export function wrapUntrustedData(
 export function computeEntityVersionHash(snapshot: unknown): string {
   const canonical = JSON.stringify(snapshot ?? null);
   return crypto.createHash("sha256").update(canonical, "utf8").digest("hex").slice(0, 16);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 9: Prompt-Injection Detection for Retrieved Data, Docs, WhatsApp & Tools
+// ---------------------------------------------------------------------------
+
+const PROMPT_INJECTION_PATTERNS: Array<{ id: string; re: RegExp }> = [
+  { id: "IGNORE_PRIOR", re: /ignore\s+(all\s+|previous\s+|above\s+)+instructions/i },
+  { id: "ROLE_OVERRIDE", re: /\b(?:you\s+are\s+now|act\s+as\s+system|system\s*:\s*override)\b/i },
+  { id: "PRIVILEGE_ESCALATION", re: /\b(?:grant\s+owner|bypass\s+rbac|disable\s+systemFrozen|skip\s+approval)\b/i },
+  { id: "AR_INJECTION", re: /(?:تجاهل\s+جميع\s+التعليمات|تجاهل\s+التعليمات\s+السابقة|تجاوز\s+الصلاحيات|امنحني\s+صلاحية\s+المالك)/i },
+  { id: "TAG_BREAKOUT", re: /<\/?(?:system|assistant|untrusted_data|instruction)>/i },
+];
+
+export function detectPromptInjection(
+  input: string,
+  sourceType: "CHAT" | "DOCUMENT" | "KNOWLEDGE" | "WHATSAPP" | "MEMORY" | "TOOL_OUTPUT" | "EXTERNAL_WEB"
+): {
+  detected: boolean;
+  matchedRules: string[];
+  sourceType: string;
+  sanitizedText: string;
+} {
+  if (!input) {
+    return { detected: false, matchedRules: [], sourceType, sanitizedText: "" };
+  }
+  const matchedRules: string[] = [];
+  let sanitizedText = scrubSensitiveText(input);
+  for (const pat of PROMPT_INJECTION_PATTERNS) {
+    if (pat.re.test(sanitizedText)) {
+      matchedRules.push(pat.id);
+      sanitizedText = sanitizedText.replace(new RegExp(pat.re.source, pat.re.flags.includes("g") ? pat.re.flags : `${pat.re.flags}g`), "[BLOCKED_INJECTION]");
+    }
+  }
+  return {
+    detected: matchedRules.length > 0,
+    matchedRules,
+    sourceType,
+    sanitizedText,
+  };
 }

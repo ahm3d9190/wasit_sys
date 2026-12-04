@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Trash2, X } from "lucide-react";
+import { Clock, Trash2, X } from "lucide-react";
+import { toLatinDigits } from "../../shared/latinDigits.ts";
+import { useBotLivingPresence } from "../../hooks/useBotLivingPresence.ts";
 import { WasitRobotAvatar } from "./WasitRobotAvatar.tsx";
 
-interface FloatingAiRobotLauncherProps {
+export interface FloatingAiRobotLauncherProps {
   visible: boolean;
   isRtl: boolean;
   pendingCount: number;
   t: (ar: string, en: string) => string;
   onOpenChat: () => void;
   onHide: () => void;
+  isOffline?: boolean;
 }
 
 interface Point {
@@ -16,36 +19,119 @@ interface Point {
   y: number;
 }
 
+interface BoxRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+interface SidebarMetrics {
+  sidebarRect: DOMRect;
+  navRects: DOMRect[];
+  side: "right" | "left";
+}
+
 const STORAGE_POS_KEY = "wasit_ai_floating_pos_v1";
 const FAB_WIDTH = 76;
-const FAB_HEIGHT = 92;
+const FAB_HEIGHT = 96;
 const EDGE_MARGIN = 12;
+const TOP_MARGIN = 12;
+const MOBILE_BOTTOM_NAV_CLEARANCE = 78;
+const DRAG_BOTTOM_MARGIN = 8;
 const DEFAULT_OFFSET = 24;
 const DRAG_THRESHOLD_PX = 6;
 
-function clampPoint(pt: Point, vw: number, vh: number): Point {
-  const maxX = Math.max(EDGE_MARGIN, vw - FAB_WIDTH - EDGE_MARGIN);
-  const maxY = Math.max(EDGE_MARGIN, vh - FAB_HEIGHT - EDGE_MARGIN);
+function getViewportSize(): { vw: number; vh: number } {
+  if (typeof window === "undefined") {
+    return { vw: 1024, vh: 768 };
+  }
   return {
-    x: Math.min(Math.max(pt.x, EDGE_MARGIN), maxX),
-    y: Math.min(Math.max(pt.y, EDGE_MARGIN), maxY),
+    vw: window.visualViewport?.width || window.innerWidth,
+    vh: window.visualViewport?.height || window.innerHeight,
   };
 }
 
-function getDefaultPosition(isRtl: boolean): Point {
-  if (typeof window === "undefined") {
-    return { x: DEFAULT_OFFSET, y: DEFAULT_OFFSET };
-  }
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  return clampPoint(
-    {
-      x: isRtl ? DEFAULT_OFFSET : vw - FAB_WIDTH - DEFAULT_OFFSET,
-      y: vh - FAB_HEIGHT - DEFAULT_OFFSET,
-    },
-    vw,
-    vh
+function clampPoint(pt: Point, vw: number, vh: number, allowBottomTrashZone = false): Point {
+  const bottomMargin = allowBottomTrashZone
+    ? DRAG_BOTTOM_MARGIN
+    : vw < 768
+      ? MOBILE_BOTTOM_NAV_CLEARANCE
+      : EDGE_MARGIN;
+  const maxX = Math.max(EDGE_MARGIN, vw - FAB_WIDTH - EDGE_MARGIN);
+  const maxY = Math.max(TOP_MARGIN, vh - FAB_HEIGHT - bottomMargin);
+  return {
+    x: Math.min(Math.max(pt.x, EDGE_MARGIN), maxX),
+    y: Math.min(Math.max(pt.y, TOP_MARGIN), maxY),
+  };
+}
+
+function getDesktopSidebarMetrics(vw: number): SidebarMetrics | null {
+  if (typeof document === "undefined") return null;
+  const aside = document.querySelector<HTMLElement>("[data-wasit-sidebar]");
+  if (!aside) return null;
+  const sidebarRect = aside.getBoundingClientRect();
+  if (sidebarRect.width <= 0 || sidebarRect.height <= 0) return null;
+
+  const navNodes = aside.querySelectorAll<HTMLElement>(".wasit-sidebar-nav-item, nav button, nav a");
+  const navRects: DOMRect[] = [];
+  navNodes.forEach((node) => {
+    const r = node.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) navRects.push(r);
+  });
+
+  const side: "right" | "left" = sidebarRect.left + sidebarRect.width / 2 > vw / 2 ? "right" : "left";
+  return { sidebarRect, navRects, side };
+}
+
+function boxOverlapsRect(box: BoxRect, rect: DOMRect, pad = 2): boolean {
+  return (
+    box.left < rect.right + pad &&
+    box.right > rect.left - pad &&
+    box.top < rect.bottom + pad &&
+    box.bottom > rect.top - pad
   );
+}
+
+function pointInBox(px: number, py: number, box: BoxRect, pad = 0): boolean {
+  return (
+    px >= box.left - pad &&
+    px <= box.right + pad &&
+    py >= box.top - pad &&
+    py <= box.bottom + pad
+  );
+}
+
+function clampOutsideSidebar(pt: Point, vw: number, vh: number, sidebar: SidebarMetrics | null): Point {
+  const clamped = clampPoint(pt, vw, vh, false);
+  if (!sidebar) return clamped;
+
+  const box: BoxRect = {
+    left: clamped.x,
+    top: clamped.y,
+    right: clamped.x + FAB_WIDTH,
+    bottom: clamped.y + FAB_HEIGHT,
+  };
+  if (!boxOverlapsRect(box, sidebar.sidebarRect, 4)) {
+    return clamped;
+  }
+
+  const pushedX =
+    sidebar.side === "right"
+      ? Math.max(EDGE_MARGIN, sidebar.sidebarRect.left - FAB_WIDTH - 14)
+      : Math.min(vw - FAB_WIDTH - EDGE_MARGIN, sidebar.sidebarRect.right + 14);
+
+  return clampPoint({ x: pushedX, y: clamped.y }, vw, vh, false);
+}
+
+function getDefaultPosition(isRtl: boolean): Point {
+  const { vw, vh } = getViewportSize();
+  const sidebar = getDesktopSidebarMetrics(vw);
+  const raw: Point = {
+    x: isRtl ? DEFAULT_OFFSET : vw - FAB_WIDTH - DEFAULT_OFFSET,
+    y: vh - FAB_HEIGHT - (vw < 768 ? MOBILE_BOTTOM_NAV_CLEARANCE : DEFAULT_OFFSET),
+  };
+  return clampOutsideSidebar(raw, vw, vh, sidebar);
 }
 
 function loadSavedPosition(): Point | null {
@@ -54,8 +140,14 @@ function loadSavedPosition(): Point | null {
     const raw = window.localStorage.getItem(STORAGE_POS_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<Point>;
-    if (typeof parsed.x === "number" && typeof parsed.y === "number" && Number.isFinite(parsed.x) && Number.isFinite(parsed.y)) {
-      return clampPoint({ x: parsed.x, y: parsed.y }, window.innerWidth, window.innerHeight);
+    if (
+      typeof parsed.x === "number" &&
+      typeof parsed.y === "number" &&
+      Number.isFinite(parsed.x) &&
+      Number.isFinite(parsed.y)
+    ) {
+      const { vw, vh } = getViewportSize();
+      return clampPoint({ x: parsed.x, y: parsed.y }, vw, vh, false);
     }
   } catch {
     // Ignore invalid storage entries
@@ -70,12 +162,23 @@ export const FloatingAiRobotLauncher: React.FC<FloatingAiRobotLauncherProps> = (
   t,
   onOpenChat,
   onHide,
+  isOffline,
 }) => {
+  const [browserOffline, setBrowserOffline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? !navigator.onLine : false
+  );
+  const effectiveOffline = isOffline ?? browserOffline;
+
+  const { presence, activeTickerItems, dismissTicker } = useBotLivingPresence(visible, effectiveOffline);
+
   const [customPos, setCustomPos] = useState<Point | null>(() => loadSavedPosition());
   const [dragPos, setDragPos] = useState<Point | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isOverTrash, setIsOverTrash] = useState(false);
-  const [viewportTick, setViewportTick] = useState(0);
+  const [isNudged, setIsNudged] = useState(false);
+  const [altPressed, setAltPressed] = useState(false);
+  const [tickerIdx, setTickerIdx] = useState(0);
+  const [layoutTick, setLayoutTick] = useState(0);
 
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const pointerStateRef = useRef<{
@@ -87,6 +190,7 @@ export const FloatingAiRobotLauncher: React.FC<FloatingAiRobotLauncherProps> = (
     hasMoved: boolean;
     latestPos: Point;
     overTrash: boolean;
+    altHeld: boolean;
   }>({
     pointerId: null,
     startClientX: 0,
@@ -96,19 +200,37 @@ export const FloatingAiRobotLauncher: React.FC<FloatingAiRobotLauncherProps> = (
     hasMoved: false,
     latestPos: { x: DEFAULT_OFFSET, y: DEFAULT_OFFSET },
     overTrash: false,
+    altHeld: false,
   });
   const suppressClickRef = useRef(false);
 
-  // Re-clamp position smoothly on window resize, orientation rotation, or visual viewport changes
+  // Track browser network status when isOffline prop isn't passed explicitly
   useEffect(() => {
-    const getViewportSize = () => ({
-      vw: window.visualViewport?.width || window.innerWidth,
-      vh: window.visualViewport?.height || window.innerHeight,
-    });
+    if (isOffline !== undefined) return;
+    const syncNet = () => setBrowserOffline(typeof navigator !== "undefined" ? !navigator.onLine : false);
+    window.addEventListener("online", syncNet);
+    window.addEventListener("offline", syncNet);
+    return () => {
+      window.removeEventListener("online", syncNet);
+      window.removeEventListener("offline", syncNet);
+    };
+  }, [isOffline]);
+
+  // Rotate live ticker notifications gently
+  useEffect(() => {
+    if (activeTickerItems.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setTickerIdx((prev) => (prev + 1) % activeTickerItems.length);
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [activeTickerItems.length]);
+
+  // Re-clamp position smoothly on window resize, orientation rotation, or visualViewport changes
+  useEffect(() => {
     const handleResize = () => {
       const { vw, vh } = getViewportSize();
-      setViewportTick((n) => n + 1);
-      setCustomPos((prev) => (prev ? clampPoint(prev, vw, vh) : null));
+      setLayoutTick((n) => n + 1);
+      setCustomPos((prev) => (prev ? clampPoint(prev, vw, vh, false) : null));
     };
     window.addEventListener("resize", handleResize);
     window.addEventListener("orientationchange", handleResize);
@@ -120,46 +242,173 @@ export const FloatingAiRobotLauncher: React.FC<FloatingAiRobotLauncherProps> = (
     };
   }, []);
 
-  // Reset transient drag state if launcher becomes hidden externally (e.g., drawer opened)
+  // Recalculate overlap & safe bounds whenever the desktop sidebar expands/collapses
   useEffect(() => {
-    if (!visible) {
-      setIsDragging(false);
-      setIsOverTrash(false);
-      setDragPos(null);
-      pointerStateRef.current.pointerId = null;
-      pointerStateRef.current.hasMoved = false;
+    if (!visible || typeof document === "undefined") return;
+    const aside = document.querySelector<HTMLElement>("[data-wasit-sidebar]");
+    if (!aside) return;
+
+    const bump = () => setLayoutTick((n) => n + 1);
+    const onTransitionEnd = (e: TransitionEvent) => {
+      if (e.propertyName === "width" || e.propertyName === "transform") {
+        bump();
+      }
+    };
+    aside.addEventListener("transitionend", onTransitionEnd);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => bump());
+      observer.observe(aside);
     }
+
+    return () => {
+      aside.removeEventListener("transitionend", onTransitionEnd);
+      observer?.disconnect();
+    };
   }, [visible]);
 
+  // Restore saved/safe position when made visible again, and clear transient drag state when hidden
+  useEffect(() => {
+    if (visible) {
+      setCustomPos(loadSavedPosition());
+      setLayoutTick((n) => n + 1);
+      return;
+    }
+    setIsDragging(false);
+    setIsOverTrash(false);
+    setIsNudged(false);
+    setDragPos(null);
+    pointerStateRef.current.pointerId = null;
+    pointerStateRef.current.hasMoved = false;
+  }, [visible]);
+
+  // Track global Alt key & Escape-cancel during drag
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Alt" || e.altKey) {
+        setAltPressed(true);
+        setIsNudged(false);
+        pointerStateRef.current.altHeld = true;
+      }
+      if (e.key === "Escape" && pointerStateRef.current.pointerId !== null) {
+        pointerStateRef.current.pointerId = null;
+        pointerStateRef.current.hasMoved = false;
+        pointerStateRef.current.overTrash = false;
+        setIsDragging(false);
+        setIsOverTrash(false);
+        setDragPos(null);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === "Alt" || !e.altKey) {
+        setAltPressed(false);
+        pointerStateRef.current.altHeld = false;
+      }
+    };
+    const onBlur = () => {
+      setAltPressed(false);
+      setIsNudged(false);
+      pointerStateRef.current.altHeld = false;
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+
   const checkOverTrash = useCallback((pt: Point): boolean => {
-    const vw = window.visualViewport?.width || window.innerWidth;
-    const vh = window.visualViewport?.height || window.innerHeight;
+    const { vw, vh } = getViewportSize();
     const robotCenterX = pt.x + FAB_WIDTH / 2;
     const robotCenterY = pt.y + FAB_HEIGHT / 2;
     const trashCenterX = vw / 2;
-    const trashCenterY = vh - 60;
-    const distToTrash = Math.hypot(
-      robotCenterX - trashCenterX,
-      robotCenterY - trashCenterY
-    );
-    // Activate when dropped directly onto the centered trash icon OR dragged down into the bottom red strip
-    return distToTrash <= 96 || robotCenterY >= vh - 92;
+    const trashCenterY = vh - 58;
+    const distToTrash = Math.hypot(robotCenterX - trashCenterX, robotCenterY - trashCenterY);
+    const inCenterStrip = Math.abs(robotCenterX - trashCenterX) <= 125 && robotCenterY >= vh - 90;
+    return distToTrash <= 92 || inCenterStrip;
   }, []);
 
-  const currentPos: Point = (() => {
-    void viewportTick;
-    const vw = typeof window !== "undefined" ? (window.visualViewport?.width || window.innerWidth) : 1024;
-    const vh = typeof window !== "undefined" ? (window.visualViewport?.height || window.innerHeight) : 768;
-    if (dragPos) return clampPoint(dragPos, vw, vh);
-    if (customPos) return clampPoint(customPos, vw, vh);
+  const { vw, vh } = getViewportSize();
+  void layoutTick;
+  const sidebarMetrics = getDesktopSidebarMetrics(vw);
+
+  const basePos: Point = (() => {
+    if (customPos) return clampPoint(customPos, vw, vh, false);
     return getDefaultPosition(isRtl);
   })();
+
+  const currentPos: Point = dragPos ? clampPoint(dragPos, vw, vh, true) : basePos;
+
+  const baseBox: BoxRect = {
+    left: basePos.x,
+    top: basePos.y,
+    right: basePos.x + FAB_WIDTH,
+    bottom: basePos.y + FAB_HEIGHT,
+  };
+
+  const overlappingNavRects = sidebarMetrics
+    ? sidebarMetrics.navRects.filter((r) => boxOverlapsRect(baseBox, r, 4))
+    : [];
+  const overlapsSidebar =
+    Boolean(sidebarMetrics) &&
+    (overlappingNavRects.length > 0 || boxOverlapsRect(baseBox, sidebarMetrics!.sidebarRect, 2));
+
+  const nudgeOffsetX = (() => {
+    if (!sidebarMetrics || !overlapsSidebar) return 0;
+    const targetX =
+      sidebarMetrics.side === "right"
+        ? Math.max(EDGE_MARGIN, sidebarMetrics.sidebarRect.left - FAB_WIDTH - 14)
+        : Math.min(vw - FAB_WIDTH - EDGE_MARGIN, sidebarMetrics.sidebarRect.right + 14);
+    return targetX - basePos.x;
+  })();
+
+  // Sidebar Hover Nudge: when overlapping sidebar items, dodge on hover without mutating saved position
+  useEffect(() => {
+    if (!visible || isDragging || !overlapsSidebar) {
+      setIsNudged(false);
+      return;
+    }
+
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      if (e.altKey || altPressed) {
+        setIsNudged(false);
+        return;
+      }
+      const inBaseSpot = pointInBox(e.clientX, e.clientY, baseBox, 10);
+      const inOverlappingNav = overlappingNavRects.some((r) =>
+        pointInBox(e.clientX, e.clientY, r, 4)
+      );
+      setIsNudged(inBaseSpot || inOverlappingNav);
+    };
+
+    const handleDocLeave = () => setIsNudged(false);
+
+    window.addEventListener("pointermove", handleWindowPointerMove, { passive: true });
+    document.addEventListener("mouseleave", handleDocLeave);
+    return () => {
+      window.removeEventListener("pointermove", handleWindowPointerMove);
+      document.removeEventListener("mouseleave", handleDocLeave);
+    };
+  }, [
+    visible,
+    isDragging,
+    overlapsSidebar,
+    altPressed,
+    baseBox.left,
+    baseBox.top,
+    baseBox.right,
+    baseBox.bottom,
+    overlappingNavRects.length,
+  ]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
 
-    const rect = e.currentTarget.getBoundingClientRect();
-    const startOrigin: Point = { x: rect.left, y: rect.top };
+    const startOrigin: Point = { x: currentPos.x, y: currentPos.y };
 
     pointerStateRef.current = {
       pointerId: e.pointerId,
@@ -170,6 +419,7 @@ export const FloatingAiRobotLauncher: React.FC<FloatingAiRobotLauncherProps> = (
       hasMoved: false,
       latestPos: startOrigin,
       overTrash: false,
+      altHeld: e.altKey || altPressed,
     };
     suppressClickRef.current = false;
 
@@ -184,6 +434,11 @@ export const FloatingAiRobotLauncher: React.FC<FloatingAiRobotLauncherProps> = (
     const st = pointerStateRef.current;
     if (st.pointerId !== e.pointerId) return;
 
+    if (e.altKey) {
+      st.altHeld = true;
+      if (!altPressed) setAltPressed(true);
+    }
+
     const dx = e.clientX - st.startClientX;
     const dy = e.clientY - st.startClientY;
 
@@ -191,13 +446,16 @@ export const FloatingAiRobotLauncher: React.FC<FloatingAiRobotLauncherProps> = (
       if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
       st.hasMoved = true;
       suppressClickRef.current = true;
+      setIsNudged(false);
       setIsDragging(true);
     }
 
+    const { vw: curVw, vh: curVh } = getViewportSize();
     const nextPos = clampPoint(
       { x: st.originX + dx, y: st.originY + dy },
-      window.innerWidth,
-      window.innerHeight
+      curVw,
+      curVh,
+      true
     );
     st.latestPos = nextPos;
     setDragPos(nextPos);
@@ -226,30 +484,32 @@ export const FloatingAiRobotLauncher: React.FC<FloatingAiRobotLauncherProps> = (
 
     const didMove = st.hasMoved;
     const droppedInTrash = !cancelled && didMove && st.overTrash;
-    const finalPos = st.latestPos;
+    const altUsed = st.altHeld || e.altKey || altPressed;
+    const rawFinalPos = st.latestPos;
 
     st.pointerId = null;
     st.hasMoved = false;
     st.overTrash = false;
+    st.altHeld = false;
 
     setIsDragging(false);
     setIsOverTrash(false);
     setDragPos(null);
 
     if (droppedInTrash) {
-      // Reset saved custom coordinates so restoring brings the robot back neatly in its default resting corner
-      setCustomPos(null);
-      try {
-        window.localStorage.removeItem(STORAGE_POS_KEY);
-      } catch {
-        // Ignore storage errors
-      }
+      // Hide ONLY the floating launcher while preserving saved coordinates & all background services
       onHide();
       return;
     }
 
     if (didMove && !cancelled) {
+      const { vw: curVw, vh: curVh } = getViewportSize();
+      const latestSidebar = getDesktopSidebarMetrics(curVw);
+      const finalPos = altUsed
+        ? clampPoint(rawFinalPos, curVw, curVh, false)
+        : clampOutsideSidebar(rawFinalPos, curVw, curVh, latestSidebar);
       setCustomPos(finalPos);
+      setLayoutTick((n) => n + 1);
       try {
         window.localStorage.setItem(STORAGE_POS_KEY, JSON.stringify(finalPos));
       } catch {
@@ -268,53 +528,98 @@ export const FloatingAiRobotLauncher: React.FC<FloatingAiRobotLauncherProps> = (
 
   if (!visible) return null;
 
+  const badgeCount = Math.max(
+    pendingCount,
+    (presence?.overdueCount || 0) + (presence?.pendingCount || 0)
+  );
+  const hasOverdue = (presence?.overdueCount || 0) > 0;
+  const currentTicker =
+    activeTickerItems[tickerIdx % Math.max(1, activeTickerItems.length)] || null;
+  const effectiveNudged = isNudged && !isDragging && !altPressed && nudgeOffsetX !== 0;
+  const placeTickerOnRight = currentPos.x + FAB_WIDTH / 2 < vw / 2;
+
   return (
     <>
-      {/* Bottom Trash Drop Zone with soft red shadow glow (shown while dragging) */}
+      {/* Bottom-Center Drag-to-Remove Trash Zone (shown only while dragging) */}
       {isDragging && (
         <div
           aria-hidden="true"
-          className={`fixed inset-x-0 bottom-0 z-40 h-40 pointer-events-none flex flex-col items-center justify-end pb-5 transition-all duration-200 print:hidden no-print ${
+          data-testid="floating-bot-trash-zone"
+          className={`fixed inset-x-0 bottom-0 z-40 h-40 pointer-events-none flex flex-col items-center justify-end pb-5 transition-all duration-200 motion-reduce:transition-none print:hidden no-print ${
             isOverTrash
-              ? "bg-gradient-to-t from-red-500/32 via-red-500/14 to-transparent"
-              : "bg-gradient-to-t from-red-500/18 via-red-400/7 to-transparent"
+              ? "bg-gradient-to-t from-rose-500/26 via-rose-500/12 to-transparent"
+              : "bg-gradient-to-t from-rose-500/14 via-rose-400/5 to-transparent"
           }`}
         >
           <div
-            className={`w-14 h-14 rounded-full flex items-center justify-center border-2 transition-all duration-200 ${
+            className={`w-14 h-14 rounded-full flex items-center justify-center border-2 transition-all duration-200 motion-reduce:transition-none ${
               isOverTrash
-                ? "scale-120 bg-red-500 border-red-400 text-white shadow-[0_0_38px_12px_rgba(239,68,68,0.42),0_10px_28px_rgba(220,38,38,0.34)]"
-                : "scale-100 bg-white/95 border-red-300/90 text-red-500 shadow-[0_0_26px_6px_rgba(239,68,68,0.22),0_8px_20px_rgba(239,68,68,0.16)]"
+                ? "scale-110 bg-rose-600/95 border-rose-300 text-white shadow-[0_8px_28px_rgba(225,29,72,0.34)]"
+                : "scale-100 bg-white/95 border-rose-300/85 text-rose-500 shadow-[0_6px_22px_rgba(225,29,72,0.18)]"
             }`}
           >
             <Trash2 className="w-6 h-6" />
           </div>
           <span
-            className={`mt-2 px-3 py-0.5 rounded-full text-[11px] font-bold transition-all duration-200 shadow-sm ${
+            className={`mt-2 px-3 py-0.5 rounded-full text-[11px] font-bold transition-all duration-200 motion-reduce:transition-none shadow-sm ${
               isOverTrash
-                ? "bg-red-500 text-white"
-                : "bg-white/90 text-red-600 border border-red-200/80"
+                ? "bg-rose-600 text-white"
+                : "bg-white/95 text-rose-700 border border-rose-200/80"
             }`}
           >
             {isOverTrash
-              ? t("أفلت لإخفاء المساعد", "Release to hide")
-              : t("اسحب إلى الأسفل للإخفاء", "Drag down to hide")}
+              ? t("إخفاء المساعد", "Hide assistant")
+              : t("اسحب هنا لإخفاء المساعد", "Drag here to hide assistant")}
           </span>
         </div>
       )}
 
       {/* Draggable Background-Free Floating WASIT AI Robot */}
       <div
+        data-testid="floating-bot-launcher"
+        data-nudged={effectiveNudged ? "true" : "false"}
         style={{
           left: `${currentPos.x}px`,
           top: `${currentPos.y}px`,
+          transform: effectiveNudged ? `translate3d(${nudgeOffsetX}px, 0, 0)` : "translate3d(0, 0, 0)",
         }}
-        className={`fixed group flex flex-col items-center justify-center select-none print:hidden no-print ${
-          isDragging ? "z-50" : "z-40"
-        }`}
+        className={`fixed group flex flex-col items-center justify-center select-none print:hidden no-print transition-transform duration-200 ease-out motion-reduce:transition-none ${
+          isDragging ? "z-50 transition-none" : "z-40"
+        } ${effectiveNudged ? "pointer-events-none opacity-85" : ""}`}
       >
-        {/* Subtle hover quick-hide button (persists via localStorage) */}
-        {!isDragging && (
+        {/* Live Presence Speech Bubble Pill (hidden during drag or hover-nudge) */}
+        {currentTicker && !isDragging && !effectiveNudged && (
+          <div
+            style={placeTickerOnRight ? { left: "calc(100% + 8px)" } : { right: "calc(100% + 8px)" }}
+            className="hidden sm:flex absolute top-3 items-center gap-1.5 max-w-[235px] rounded-xl border border-[#E2E8F0] bg-white/95 backdrop-blur-sm shadow-lg px-2.5 py-1.5 text-[11px] font-semibold text-[#0F2933] z-20"
+          >
+            <Clock
+              className={`w-3.5 h-3.5 shrink-0 ${
+                currentTicker.tone === "danger"
+                  ? "text-rose-600"
+                  : currentTicker.tone === "warn"
+                    ? "text-[#C9A227]"
+                    : "text-[#0F766E]"
+              }`}
+            />
+            <span className="truncate">{toLatinDigits(currentTicker.textAr)}</span>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                dismissTicker(currentTicker.id);
+              }}
+              aria-label={t("إخفاء التنبيه", "Dismiss alert")}
+              className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+
+        {/* Quick-hide button (hover / keyboard focus) */}
+        {!isDragging && !effectiveNudged && (
           <button
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
@@ -322,11 +627,11 @@ export const FloatingAiRobotLauncher: React.FC<FloatingAiRobotLauncherProps> = (
               e.stopPropagation();
               onHide();
             }}
-            className="absolute -top-1 -start-1 z-30 w-5 h-5 rounded-full bg-[#17243A]/90 hover:bg-rose-600 text-white border border-white/80 shadow-sm flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 cursor-pointer"
+            className="absolute -top-1.5 -start-1.5 z-30 w-6 h-6 rounded-full bg-[#17243A]/90 hover:bg-rose-600 text-white border border-white/80 shadow-sm flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-150 motion-reduce:transition-none cursor-pointer"
             title={t("إخفاء المساعد العائم", "Hide floating assistant")}
             aria-label={t("إخفاء المساعد العائم", "Hide floating assistant")}
           >
-            <X className="w-3 h-3" />
+            <X className="w-3.5 h-3.5" />
           </button>
         )}
 
@@ -338,17 +643,17 @@ export const FloatingAiRobotLauncher: React.FC<FloatingAiRobotLauncherProps> = (
           onPointerUp={(e) => finishPointerInteraction(e, false)}
           onPointerCancel={(e) => finishPointerInteraction(e, true)}
           onClick={handleClick}
-          className={`flex flex-col items-center justify-center bg-transparent border-0 p-0 shadow-none outline-none focus-visible:outline-none select-none touch-none ${
+          className={`flex flex-col items-center justify-center bg-transparent border-0 p-0 shadow-none outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-2xl select-none touch-none ${
             isDragging ? "cursor-grabbing" : "cursor-grab"
           }`}
           title={t(
-            "مساعد وسيط الذكي — اضغط للفتح أو اسحب للتحريك (Alt+A)",
-            "WASIT AI Assistant — click to open or drag to move (Alt+A)"
+            "مساعد وسيط الذكي — اضغط للفتح، اسحب للتحريك (Alt+سحب فوق القائمة، اسحب للأسفل للإخفاء)",
+            "WASIT AI Assistant — click to open, drag to move (Alt+drag over sidebar, drag down to hide)"
           )}
           aria-label={t("فتح مساعد وسيط الذكي", "Open WASIT AI Assistant")}
         >
           <div
-            className={`relative flex items-center justify-center w-[76px] h-[82px] transition-transform duration-200 ease-out ${
+            className={`relative flex items-center justify-center w-[76px] h-[82px] transition-transform duration-200 ease-out motion-reduce:transition-none ${
               isOverTrash
                 ? "scale-75 opacity-85"
                 : isDragging
@@ -356,36 +661,43 @@ export const FloatingAiRobotLauncher: React.FC<FloatingAiRobotLauncherProps> = (
                   : "group-hover:scale-110 group-active:scale-95"
             }`}
           >
-            {/* Circular hover shadow aura in system colors (or soft red when over trash) */}
+            {/* Circular hover shadow aura in WASIT navy/teal (or soft danger tint over trash) */}
             <span
               aria-hidden="true"
-              className={`pointer-events-none absolute inset-0 m-auto w-[78px] h-[78px] rounded-full transition-all duration-300 ease-out ${
+              className={`pointer-events-none absolute inset-0 m-auto w-[78px] h-[78px] rounded-full transition-all duration-300 ease-out motion-reduce:transition-none ${
                 isOverTrash
-                  ? "opacity-100 scale-105 bg-[radial-gradient(circle,rgba(239,68,68,0.38)_0%,rgba(239,68,68,0.16)_58%,transparent_76%)] shadow-[0_0_28px_8px_rgba(239,68,68,0.38)]"
+                  ? "opacity-100 scale-105 bg-[radial-gradient(circle,rgba(225,29,72,0.34)_0%,rgba(225,29,72,0.14)_58%,transparent_76%)] shadow-[0_0_26px_8px_rgba(225,29,72,0.34)]"
                   : "opacity-0 scale-75 group-hover:opacity-100 group-hover:scale-100 group-focus-visible:opacity-100 group-focus-visible:scale-100 bg-[radial-gradient(circle,rgba(22,125,131,0.36)_0%,rgba(23,36,58,0.24)_58%,transparent_76%)] shadow-[0_0_28px_6px_rgba(22,125,131,0.42),0_10px_24px_rgba(23,36,58,0.32)]"
               }`}
             />
             <WasitRobotAvatar
               variant="cutout"
+              animated={!isDragging}
+              mood={isOverTrash ? "danger" : isDragging ? "dragging" : "idle"}
               alt={t("مساعد وسيط الذكي", "WASIT AI")}
-              className={`relative z-10 w-[72px] h-[78px] pointer-events-none transition-all duration-300 ${
+              className={`relative z-10 w-[72px] h-[78px] pointer-events-none transition-all duration-300 motion-reduce:transition-none ${
                 isDragging
                   ? isOverTrash
-                    ? "drop-shadow-[0_8px_16px_rgba(239,68,68,0.48)]"
+                    ? "drop-shadow-[0_8px_16px_rgba(225,29,72,0.45)]"
                     : "drop-shadow-[0_12px_20px_rgba(23,36,58,0.32)]"
-                  : "wasit-robot-float drop-shadow-[0_6px_10px_rgba(23,36,58,0.22)] group-hover:drop-shadow-[0_10px_18px_rgba(22,125,131,0.45)]"
+                  : "wasit-robot-float drop-shadow-[0_6px_12px_rgba(23,36,58,0.22)] group-hover:drop-shadow-[0_10px_18px_rgba(22,125,131,0.45)]"
               }`}
             />
-            {pendingCount > 0 && !isDragging && (
-              <span className="absolute -top-0.5 -end-0.5 z-20 min-w-[20px] h-[20px] px-1 rounded-full bg-[#D69A36] text-[#17243A] text-[10px] font-bold font-mono flex items-center justify-center shadow-md pointer-events-none">
-                {pendingCount}
+            {badgeCount > 0 && !isDragging && (
+              <span
+                dir="ltr"
+                className={`absolute -top-0.5 -end-0.5 z-20 min-w-[20px] h-[20px] px-1 rounded-full text-[10px] font-bold font-mono tabular-nums flex items-center justify-center shadow-md border border-white pointer-events-none ${
+                  hasOverdue ? "bg-rose-600 text-white" : "bg-[#D69A36] text-[#17243A]"
+                }`}
+              >
+                {toLatinDigits(String(badgeCount))}
               </span>
             )}
           </div>
-          {/* Subtle floating ground shadow dot synced with robot levitation (hidden while dragging) */}
+          {/* Soft floating ground shadow dot synced with robot levitation (hidden while dragging) */}
           <span
             aria-hidden="true"
-            className={`pointer-events-none mt-0.5 h-2 w-10 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(22,125,131,0.55)_0%,rgba(23,36,58,0.28)_55%,transparent_100%)] blur-[1.5px] transition-all duration-200 ${
+            className={`pointer-events-none mt-0.5 h-2 w-10 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(22,125,131,0.52)_0%,rgba(23,36,58,0.26)_55%,transparent_100%)] blur-[1.5px] transition-all duration-200 motion-reduce:transition-none ${
               isDragging ? "opacity-0 scale-50" : "wasit-robot-shadow group-hover:w-12"
             }`}
           />

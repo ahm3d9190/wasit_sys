@@ -32,6 +32,7 @@ import { registerWhatsAppRoutes } from "./routes/whatsapp.routes.ts";
 import { registerWhatsAppOpsRoutes } from "./routes/whatsappOps.routes.ts";
 import { registerEntityLogRoutes } from "./routes/entityLogs.routes.ts";
 import { registerExcelRoutes } from "./routes/excel.routes.ts";
+import { registerSystemRoutes } from "./routes/system.routes.ts";
 import { initWhatsAppAccounts } from "./whatsapp/whatsappManager.ts";
 import { getPublicBotEngineConfig } from "./services/wasitMultiModelOrchestrator.ts";
 import {
@@ -42,15 +43,19 @@ import {
 import {
   completeBotEmployeeTask,
   createBotEmployeeTask,
+  createInstitutionalKnowledgeSource,
+  deleteInstitutionalKnowledgeSource,
   finalizeAndEnqueueConversation,
   getBotFloatingPresence,
   listAuditableEmployeeThreads,
   listBotEmployeeTasks,
+  listInstitutionalKnowledgeSources,
   queryBotInternalLog,
   readAuditedThreadMessages,
   searchInstitutionalKnowledge,
   syncInstitutionalKnowledgeBase,
   updateBotSkillState,
+  updateInstitutionalKnowledgeSource,
 } from "./services/wasitBotV3Engine.ts";
 import { registerPublicRoutes } from "./routes/public.routes.ts";
 import {
@@ -389,6 +394,7 @@ export function createApiRouter(): express.Router {
   registerWhatsAppOpsRoutes(router);
   registerEntityLogRoutes(router);
   registerExcelRoutes(router);
+  registerSystemRoutes(router);
   void initWhatsAppAccounts();
 
   // -------------------------------------------------------------------------
@@ -591,8 +597,117 @@ export function createApiRouter(): express.Router {
 
   router.get("/bot/knowledge", requireAuth, (req, res, next) => {
     try {
+      assertPerm(req.auth!, ["office:manage", "assistant:settings:manage"]);
       const q = typeof req.query.q === "string" ? req.query.q : "";
-      res.json({ sources: searchInstitutionalKnowledge(q, 50) });
+      const domain = typeof req.query.domain === "string" ? req.query.domain : undefined;
+      const sourceType = typeof req.query.sourceType === "string" ? req.query.sourceType : undefined;
+      const sourceOrigin = typeof req.query.sourceOrigin === "string" ? req.query.sourceOrigin : undefined;
+      const validationStatus =
+        typeof req.query.validationStatus === "string" ? req.query.validationStatus : undefined;
+      const sources =
+        domain || sourceType || sourceOrigin || validationStatus
+          ? listInstitutionalKnowledgeSources({
+              query: q,
+              domain,
+              sourceType,
+              sourceOrigin,
+              validationStatus,
+              limit: 100,
+            })
+          : listInstitutionalKnowledgeSources({ query: q, limit: 100 });
+      res.json({ sources });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/bot/knowledge", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage", "assistant:settings:manage"]);
+      const schema = z.object({
+        sourceType: z.enum(["BUSINESS_RULE", "WORKFLOW_STAGE", "TAX_POLICY", "MUSANED", "TAUGHT_RULE", "SKILL"]),
+        domain: z.string().trim().min(2).max(60),
+        titleAr: z.string().trim().min(3).max(200),
+        contentAr: z.string().trim().min(6).max(2500),
+        scope: z.enum(["INSTITUTION", "DEPARTMENT", "USER"]).optional(),
+        validationStatus: z.enum(["APPROVED", "CONFLICT", "OBSOLETE"]).optional(),
+        sourceOrigin: z
+          .enum([
+            "SYSTEM_INSTRUCTION",
+            "CUSTOM_INSTRUCTION",
+            "INTERNAL_KNOWLEDGE",
+            "UPLOADED_DOCUMENT",
+            "EXTERNAL_PROVIDER",
+          ])
+          .optional(),
+      });
+      const body = schema.parse(req.body || {});
+      const source = createInstitutionalKnowledgeSource(body, {
+        userId: req.auth!.userId,
+        userName: req.auth!.user.fullName,
+        ipAddress: getClientIp(req),
+      });
+      res.status(201).json({ source });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put("/bot/knowledge/:id", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage", "assistant:settings:manage"]);
+      const schema = z.object({
+        sourceType: z
+          .enum(["BUSINESS_RULE", "WORKFLOW_STAGE", "TAX_POLICY", "MUSANED", "TAUGHT_RULE", "SKILL"])
+          .optional(),
+        domain: z.string().trim().min(2).max(60).optional(),
+        titleAr: z.string().trim().min(3).max(200).optional(),
+        contentAr: z.string().trim().min(6).max(2500).optional(),
+        scope: z.enum(["INSTITUTION", "DEPARTMENT", "USER"]).optional(),
+        validationStatus: z.enum(["APPROVED", "CONFLICT", "OBSOLETE"]).optional(),
+        sourceOrigin: z
+          .enum([
+            "SYSTEM_INSTRUCTION",
+            "CUSTOM_INSTRUCTION",
+            "INTERNAL_KNOWLEDGE",
+            "UPLOADED_DOCUMENT",
+            "EXTERNAL_PROVIDER",
+          ])
+          .optional(),
+      });
+      const body = schema.parse(req.body || {});
+      const updated = updateInstitutionalKnowledgeSource(req.params.id, body, {
+        userId: req.auth!.userId,
+        userName: req.auth!.user.fullName,
+        ipAddress: getClientIp(req),
+      });
+      if (!updated) {
+        res.status(404).json({ error: "المصدر المعرفي غير موجود" });
+        return;
+      }
+      res.json({ source: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete("/bot/knowledge/:id", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage", "assistant:settings:manage"]);
+      const result = deleteInstitutionalKnowledgeSource(req.params.id, {
+        userId: req.auth!.userId,
+        userName: req.auth!.user.fullName,
+        ipAddress: getClientIp(req),
+      });
+      if (result.blockedReason === "CORE_RULE_PROTECTED") {
+        res.status(400).json({ error: "لا يمكن حذف تعليمات النظام الأساسية المحمية" });
+        return;
+      }
+      if (!result.deleted) {
+        res.status(404).json({ error: "المصدر المعرفي غير موجود" });
+        return;
+      }
+      res.json({ success: true });
     } catch (err) {
       next(err);
     }
@@ -601,7 +716,11 @@ export function createApiRouter(): express.Router {
   router.post("/bot/knowledge/sync", requireAuth, (req, res, next) => {
     try {
       assertPerm(req.auth!, ["office:manage", "assistant:settings:manage"]);
-      const sources = syncInstitutionalKnowledgeBase(req.auth!.user.fullName);
+      const sources = syncInstitutionalKnowledgeBase(
+        req.auth!.user.fullName,
+        req.auth!.userId,
+        getClientIp(req)
+      );
       res.json({ count: sources.length, sources });
     } catch (err) {
       next(err);

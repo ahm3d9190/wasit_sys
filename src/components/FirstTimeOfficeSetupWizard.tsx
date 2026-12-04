@@ -47,13 +47,17 @@ interface PasswordStrengthResult {
   };
 }
 
+import { normalizePasswordInput } from "../shared/inputSanitizers.ts";
+
 export function evaluatePasswordStrength(pwd: string): PasswordStrengthResult {
+  const normalized = normalizePasswordInput(pwd || "");
+  const hasArabicOrLatinLetter = /[A-Za-z\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(normalized);
   const checks = {
-    length: pwd.length >= 10,
-    upper: /[A-Z]/.test(pwd),
-    lower: /[a-z]/.test(pwd),
-    digit: /[0-9]/.test(pwd),
-    symbol: /[^A-Za-z0-9]/.test(pwd),
+    length: normalized.length >= 8,
+    upper: /[A-Z]/.test(normalized) || /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(normalized),
+    lower: /[a-z]/.test(normalized) || hasArabicOrLatinLetter,
+    digit: /[0-9]/.test(normalized),
+    symbol: /[^A-Za-z0-9\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\s]/.test(normalized),
   };
   const score = Object.values(checks).filter(Boolean).length;
   if (!pwd) {

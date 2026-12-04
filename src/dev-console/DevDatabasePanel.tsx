@@ -14,7 +14,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { devApiRequest, DevApiError } from "../core/security/authHelpers";
-import type { SqlHistoryEntry } from "../shared/types";
+import type { DevVaultStatusResponse, SqlHistoryEntry } from "../shared/types";
+import { DevVaultAuthModal, type VaultCredentialsPayload } from "./DevVaultAuthModal";
 
 export interface DbHealthSummary {
   engine: string;
@@ -55,7 +56,15 @@ interface DevDatabasePanelProps {
   dbHealth: DbHealthSummary;
   onRefreshOverview: () => Promise<void>;
   onNotify: (msg: string, tone?: "success" | "error") => void;
+  vaultStatus: DevVaultStatusResponse | null;
+  onGoToVaultSetup: () => void;
 }
+
+type PendingDbAction =
+  | { type: "SAVE_ROW"; mode: "ADD" | "EDIT"; rowId?: string; payload: Record<string, unknown> }
+  | { type: "DELETE_ROW"; rowId: string }
+  | { type: "SQL"; sql: string; params: unknown[]; confirmDestructive: boolean }
+  | { type: "RESTORE"; snapshotId: string };
 
 const SQL_KEYWORDS = new Set([
   "SELECT",
@@ -129,8 +138,11 @@ function formatCellValue(val: unknown): string {
   return str.length > 72 ? `${str.slice(0, 72)}…` : str;
 }
 
-export function DevDatabasePanel({ dbHealth, onRefreshOverview, onNotify }: DevDatabasePanelProps) {
+export function DevDatabasePanel({ dbHealth, onRefreshOverview, onNotify, vaultStatus, onGoToVaultSetup }: DevDatabasePanelProps) {
   const [subTab, setSubTab] = useState<"explorer" | "sql">("explorer");
+  const [pendingVaultAction, setPendingVaultAction] = useState<PendingDbAction | null>(null);
+  const [vaultBusy, setVaultBusy] = useState(false);
+  const [vaultError, setVaultError] = useState<string | null>(null);
 
   // Explorer state
   const [selectedTable, setSelectedTable] = useState<string>(dbHealth.tables[0]?.name || "users");
@@ -204,7 +216,7 @@ export function DevDatabasePanel({ dbHealth, onRefreshOverview, onNotify }: DevD
     void loadSqlMeta();
   }, []);
 
-  const handleSaveRowModal = async () => {
+  const handleSaveRowModal = () => {
     if (!rowModal) return;
     let parsed: Record<string, unknown>;
     try {
@@ -217,44 +229,21 @@ export function DevDatabasePanel({ dbHealth, onRefreshOverview, onNotify }: DevD
       return;
     }
 
-    try {
-      if (rowModal.mode === "ADD") {
-        const res = await devApiRequest<{ message: string }>(`/db/tables/${selectedTable}/rows`, {
-          method: "POST",
-          body: { row: parsed },
-        });
-        onNotify(res.message, "success");
-      } else if (rowModal.rowId) {
-        const res = await devApiRequest<{ message: string }>(
-          `/db/tables/${selectedTable}/rows/${encodeURIComponent(rowModal.rowId)}`,
-          {
-            method: "PATCH",
-            body: { updates: parsed },
-          }
-        );
-        onNotify(res.message, "success");
-      }
-      setRowModal(null);
-      await Promise.all([loadTable(), loadSqlMeta(), onRefreshOverview()]);
-    } catch (err) {
-      onNotify(err instanceof DevApiError ? err.message : "تعذر حفظ التغييرات على السجل.", "error");
-    }
+    setVaultError(null);
+    setPendingVaultAction({
+      type: "SAVE_ROW",
+      mode: rowModal.mode,
+      rowId: rowModal.rowId,
+      payload: parsed,
+    });
   };
 
-  const handleDeleteRow = async (rowId: string) => {
-    try {
-      const res = await devApiRequest<{ message: string }>(
-        `/db/tables/${selectedTable}/rows/${encodeURIComponent(rowId)}`,
-        { method: "DELETE" }
-      );
-      onNotify(res.message, "success");
-      await Promise.all([loadTable(), loadSqlMeta(), onRefreshOverview()]);
-    } catch (err) {
-      onNotify(err instanceof DevApiError ? err.message : "تعذر حذف السجل.", "error");
-    }
+  const handleDeleteRow = (rowId: string) => {
+    setVaultError(null);
+    setPendingVaultAction({ type: "DELETE_ROW", rowId });
   };
 
-  const executeSql = async (confirmDestructive = false) => {
+  const executeSql = (confirmDestructive = false) => {
     let parsedParams: unknown[] = [];
     const trimmedParams = paramsJson.trim();
     if (trimmedParams) {
@@ -268,46 +257,100 @@ export function DevDatabasePanel({ dbHealth, onRefreshOverview, onNotify }: DevD
       }
     }
 
-    setSqlRunning(true);
-    try {
-      const res = await devApiRequest<SqlResultState>("/sql/execute", {
-        method: "POST",
-        body: { sql: sqlText, params: parsedParams, confirmDestructive },
-      });
-
-      if (res.requiresConfirmation) {
-        setPendingConfirm({
-          sql: sqlText,
-          params: parsedParams,
-          messageAr: res.messageAr,
-          affectedRowsEstimate: res.affectedRowsEstimate || 0,
-        });
-        return;
-      }
-
-      setPendingConfirm(null);
-      setSqlResult(res);
-      onNotify(res.messageAr, "success");
-      await Promise.all([loadSqlMeta(), onRefreshOverview()]);
-      if (res.kind === "MUTATION") {
-        await loadTable();
-      }
-    } catch (err) {
-      onNotify(err instanceof DevApiError ? err.message : "فشل تنفيذ استعلام SQL.", "error");
-    } finally {
-      setSqlRunning(false);
-    }
+    setVaultError(null);
+    setPendingVaultAction({
+      type: "SQL",
+      sql: sqlText,
+      params: parsedParams,
+      confirmDestructive,
+    });
   };
 
-  const handleRestoreSnapshot = async (snapshotId: string) => {
+  const handleRestoreSnapshot = (snapshotId: string) => {
+    setVaultError(null);
+    setPendingVaultAction({ type: "RESTORE", snapshotId });
+  };
+
+  const executeDbVaultAction = async (creds: VaultCredentialsPayload) => {
+    if (!pendingVaultAction) return;
+    setVaultBusy(true);
+    setVaultError(null);
     try {
-      const res = await devApiRequest<{ message: string }>(`/sql/snapshots/${snapshotId}/restore`, {
-        method: "POST",
-      });
-      onNotify(res.message, "success");
-      await Promise.all([loadTable(), loadSqlMeta(), onRefreshOverview()]);
+      switch (pendingVaultAction.type) {
+        case "SAVE_ROW": {
+          if (pendingVaultAction.mode === "ADD") {
+            const res = await devApiRequest<{ message: string }>(`/db/tables/${selectedTable}/rows`, {
+              method: "POST",
+              body: { row: pendingVaultAction.payload, ...creds },
+            });
+            onNotify(res.message, "success");
+          } else if (pendingVaultAction.rowId) {
+            const res = await devApiRequest<{ message: string }>(
+              `/db/tables/${selectedTable}/rows/${encodeURIComponent(pendingVaultAction.rowId)}`,
+              { method: "PATCH", body: { updates: pendingVaultAction.payload, ...creds } }
+            );
+            onNotify(res.message, "success");
+          }
+          setRowModal(null);
+          await Promise.all([loadTable(), loadSqlMeta(), onRefreshOverview()]);
+          break;
+        }
+        case "DELETE_ROW": {
+          const res = await devApiRequest<{ message: string }>(
+            `/db/tables/${selectedTable}/rows/${encodeURIComponent(pendingVaultAction.rowId)}`,
+            { method: "DELETE", body: { ...creds } }
+          );
+          onNotify(res.message, "success");
+          await Promise.all([loadTable(), loadSqlMeta(), onRefreshOverview()]);
+          break;
+        }
+        case "SQL": {
+          setSqlRunning(true);
+          const res = await devApiRequest<SqlResultState>("/sql/execute", {
+            method: "POST",
+            body: {
+              sql: pendingVaultAction.sql,
+              params: pendingVaultAction.params,
+              confirmDestructive: pendingVaultAction.confirmDestructive,
+              ...creds,
+            },
+          });
+
+          if (res.requiresConfirmation) {
+            setPendingConfirm({
+              sql: pendingVaultAction.sql,
+              params: pendingVaultAction.params,
+              messageAr: res.messageAr,
+              affectedRowsEstimate: res.affectedRowsEstimate || 0,
+            });
+            break;
+          }
+
+          setPendingConfirm(null);
+          setSqlResult(res);
+          onNotify(res.messageAr, "success");
+          await Promise.all([loadSqlMeta(), onRefreshOverview()]);
+          if (res.kind === "MUTATION") {
+            await loadTable();
+          }
+          break;
+        }
+        case "RESTORE": {
+          const res = await devApiRequest<{ message: string }>(
+            `/sql/snapshots/${pendingVaultAction.snapshotId}/restore`,
+            { method: "POST", body: { ...creds } }
+          );
+          onNotify(res.message, "success");
+          await Promise.all([loadTable(), loadSqlMeta(), onRefreshOverview()]);
+          break;
+        }
+      }
+      setPendingVaultAction(null);
     } catch (err) {
-      onNotify(err instanceof DevApiError ? err.message : "تعذر استعادة النسخة الاحتياطية.", "error");
+      setVaultError(err instanceof DevApiError ? err.message : "تعذر تنفيذ الإجراء عبر درع الخزنة.");
+    } finally {
+      setVaultBusy(false);
+      setSqlRunning(false);
     }
   };
 
@@ -876,6 +919,32 @@ export function DevDatabasePanel({ dbHealth, onRefreshOverview, onNotify }: DevD
           </div>
         </div>
       )}
+
+      <DevVaultAuthModal
+        open={Boolean(pendingVaultAction)}
+        actionTitle={
+          pendingVaultAction?.type === "SQL"
+            ? "تنفيذ استعلام SQL محمي"
+            : pendingVaultAction?.type === "RESTORE"
+              ? "استعادة نسخة احتياطية للجدول"
+              : pendingVaultAction?.type === "DELETE_ROW"
+                ? "حذف سجل من الجدول"
+                : "تعديل بيانات الجدول"
+        }
+        actionDescription="جميع عمليات الكتابة على قاعدة البيانات واستعلامات SQL واستعادة النسخ تتطلب التحقق عبر مفتاح الخزنة ورمز TOTP."
+        dangerTone={pendingVaultAction?.type === "DELETE_ROW" || pendingVaultAction?.type === "RESTORE" ? "danger" : "warning"}
+        vaultStatus={vaultStatus}
+        busy={vaultBusy}
+        errorMessage={vaultError}
+        onClose={() => {
+          if (!vaultBusy) {
+            setPendingVaultAction(null);
+            setVaultError(null);
+          }
+        }}
+        onGoToVaultSetup={onGoToVaultSetup}
+        onConfirm={executeDbVaultAction}
+      />
     </div>
   );
 }

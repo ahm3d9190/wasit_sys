@@ -735,7 +735,7 @@ export function buildStructuredCvMarkdown(input: {
   sections.push("");
 
   sections.push("## المهارات");
-  for (const skill of input.skills.filter(Boolean)) {
+  for (const skill of (Array.isArray(input.skills) ? input.skills : []).filter(Boolean)) {
     sections.push(`- ${skill}`);
   }
 

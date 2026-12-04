@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import type { NextFunction, Request, Response } from "express";
+import { isProductionRuntime } from "../../security.ts";
 
 /**
  * Server-Side Cybersecurity & API Hardening Middleware
@@ -65,20 +66,33 @@ export function applyServerSecurityHeaders(req: Request, res: Response, next: Ne
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   res.setHeader("X-XSS-Protection", "0");
 
+  // HSTS: instruct browsers to always use HTTPS once the app is served over TLS.
+  const forwardedProto = (req.headers["x-forwarded-proto"]?.toString() || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  if (req.secure || forwardedProto === "https") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
+  }
+
   // Always block framing on API endpoints; on HTML routes enforce X-Frame-Options: DENY
   // only when ENFORCE_FRAME_DENY=true so AI Studio preview iframe remains functional.
-  if (req.path.startsWith("/api/") || process.env.ENFORCE_FRAME_DENY === "true") {
+  const blockFraming =
+    req.path.startsWith("/api/") || process.env.ENFORCE_FRAME_DENY === "true";
+  if (blockFraming) {
     res.setHeader("X-Frame-Options", "DENY");
   }
 
-  // Non-breaking CSP preserving Vite dev scripts, Google Fonts, data/blob images & print styles
-  const isProd = process.env.NODE_ENV === "production";
+  // Production CSP no longer allows inline scripts. The built SPA loads only
+  // external module bundles, so this closes the main XSS execution vector while
+  // keeping the relaxed dev policy required by Vite HMR.
+  const isProd = isProductionRuntime();
   res.setHeader(
     "Content-Security-Policy",
     [
       "default-src 'self'",
       isProd
-        ? "script-src 'self' 'unsafe-inline' blob:"
+        ? "script-src 'self' blob:"
         : "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:",
       "worker-src 'self' blob:",
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
@@ -87,8 +101,70 @@ export function applyServerSecurityHeaders(req: Request, res: Response, next: Ne
       "connect-src 'self' https: wss:",
       "object-src 'none'",
       "base-uri 'self'",
+      "form-action 'self'",
+      ...(isProd ? ["upgrade-insecure-requests"] : []),
+      ...(blockFraming ? ["frame-ancestors 'none'"] : []),
     ].join("; ")
   );
+
+  next();
+}
+
+export function applyStrictCorsPolicy(req: Request, res: Response, next: NextFunction): void {
+  const origin = req.headers.origin?.toString().trim();
+  if (!origin) {
+    next();
+    return;
+  }
+
+  const hostHeader = (
+    req.headers["x-forwarded-host"]?.toString() ||
+    req.headers.host ||
+    ""
+  )
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+
+  let isSameOrigin = false;
+  try {
+    const parsedOrigin = new URL(origin);
+    isSameOrigin = Boolean(hostHeader && parsedOrigin.host.toLowerCase() === hostHeader);
+  } catch {
+    isSameOrigin = false;
+  }
+
+  const allowlist = (process.env.CORS_ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+
+  const isAllowlisted = allowlist.includes(origin.toLowerCase());
+
+  if (isSameOrigin || isAllowlisted) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Authorization, X-CSRF-Token, Idempotency-Key, X-Client-Timestamp, X-Offline-Queued"
+    );
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+    return;
+  }
+
+  if (req.path.startsWith("/api/") || req.method === "OPTIONS") {
+    res.status(403).json({
+      code: "CORS_ORIGIN_FORBIDDEN",
+      error: "تم رفض الطلب: مصدر الاتصال (Origin) غير مصرح به",
+    });
+    return;
+  }
 
   next();
 }

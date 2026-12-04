@@ -29,7 +29,9 @@ import {
   AuthorizationError,
   decryptSensitiveField,
   encryptSensitiveField,
+  hashToken,
   NotFoundError,
+  parseCookies,
   ValidationError,
 } from "../security.ts";
 import { appendAuditLog, getStore, saveStore, toPublicUser } from "../store.ts";
@@ -55,8 +57,10 @@ import {
 } from "../services/wasitBotMemory.ts";
 import {
   distillExternalExecutionToOfflineSkill,
+  finalizeAndEnqueueConversation,
   matchAndRecordOfflineSkill,
   recordBotInternalLog,
+  runAutonomousTeacherDistillation,
 } from "../services/wasitBotV3Engine.ts";
 import { planOperationalCommand } from "../services/wasitLocalBrain.ts";
 import {
@@ -87,7 +91,11 @@ import {
   getAllowedFunctionDeclarations,
   hydrateContextSummary,
 } from "./toolsEngine.ts";
-import { executeGovernedBotTool, recordBotForensicAudit } from "../services/wasitBotEngine.ts";
+import {
+  executeGovernedBotTool,
+  getBotCircuitBreakerStatus,
+  recordBotForensicAudit,
+} from "../services/wasitBotEngine.ts";
 import {
   approveAndExecuteProposal,
   rejectProposal,
@@ -154,29 +162,52 @@ function getActorFromReq(req: Request, getClientIp: (req: Request) => string): A
   const maskPhones = !pub.isOfficeOwner && Boolean(pub.fieldMasking?.hideClientPhones);
   const maskSponsorDetails = !pub.isOfficeOwner && Boolean(pub.fieldMasking?.hideSponsorDetails);
 
+  const isGeneralManager = pub.roles.some(
+    (r) => r === "General Manager" || r === "GENERAL_MANAGER"
+  );
+
   const canManageSettings =
     pub.isOfficeOwner ||
+    isGeneralManager ||
     permSet.has("assistant:settings:manage") ||
     permSet.has("office:manage");
 
   const canSendToReports =
-    pub.isOfficeOwner || permSet.has("reports:letterhead:manage");
+    pub.isOfficeOwner || isGeneralManager || permSet.has("reports:letterhead:manage");
+
+  // Check if caller also holds an active verified Developer Console session
+  const cookies = parseCookies(req.headers.cookie);
+  const devRawToken =
+    String(req.headers["x-dev-session"] || "").trim() ||
+    cookies["wasit_dev_session"] ||
+    "";
+  let isDeveloperGodMode = false;
+  if (devRawToken) {
+    const devHash = hashToken(devRawToken);
+    const devSess = (store.devPortal?.sessions || []).find(
+      (s) => s.tokenHash === devHash && !s.isRevoked && new Date(s.expiresAt).getTime() > Date.now()
+    );
+    if (devSess) {
+      isDeveloperGodMode = true;
+    }
+  }
 
   return {
     userId: freshUser.id,
     userEmail: freshUser.email,
     userName: freshUser.fullName,
-    isOwner: pub.isOfficeOwner,
-    roles: pub.roles,
+    isOwner: pub.isOfficeOwner || isDeveloperGodMode,
+    isDeveloperGodMode,
+    roles: isDeveloperGodMode ? ["DEVELOPER_GOD_MODE", ...pub.roles] : pub.roles,
     roleLabelsAr: roleObjs.map((r) => r.displayNameAr || r.name),
     roleLabelsEn: roleObjs.map((r) => r.name),
     permissions: perms,
-    assignedCountry,
-    maskFinancials,
-    maskPhones,
-    maskSponsorDetails,
-    canManageSettings,
-    canSendToReports,
+    assignedCountry: isDeveloperGodMode ? null : assignedCountry,
+    maskFinancials: isDeveloperGodMode ? false : maskFinancials,
+    maskPhones: isDeveloperGodMode ? false : maskPhones,
+    maskSponsorDetails: isDeveloperGodMode ? false : maskSponsorDetails,
+    canManageSettings: isDeveloperGodMode ? true : canManageSettings,
+    canSendToReports: isDeveloperGodMode ? true : canSendToReports,
     ipAddress: getClientIp(req),
   };
 }
@@ -193,27 +224,70 @@ function getOfficeAiRuntimeConfig(): AiRuntimeConfig {
     }
   }
   return {
-    operationMode: s?.operationMode || "hybrid",
-    activeModel: s?.activeModel || ACTIVE_AI_MODEL,
-    apiKey: decryptedKey,
+    operationMode: s?.operationMode || "openai",
+    activeModel: s?.activeModel || process.env.CUSTOM_AI_MODEL || "glm-5.3-flash",
+    customBaseUrl: s?.customBaseUrl ?? process.env.CUSTOM_AI_BASE_URL ?? null,
+    apiKey: decryptedKey || ((s?.operationMode || "openai") === "openai" ? process.env.CUSTOM_AI_API_KEY?.trim() || null : null),
   };
 }
 
-function toPublicAiSettings(): AiSettingsPublic {
+export interface ModelCapabilityEntry {
+  model: string;
+  provider: "gemini" | "openai" | "openrouter" | "anthropic" | "deepseek" | "ollama" | "local";
+  text: boolean;
+  arabicQuality: "HIGH" | "MEDIUM" | "BASIC";
+  structuredJson: boolean;
+  toolCalling: boolean;
+  longContext: boolean;
+  vision: boolean;
+  reasoning: boolean;
+  streaming: boolean;
+}
+
+export const MODEL_CAPABILITY_REGISTRY: ModelCapabilityEntry[] = [
+  { model: "gemini-4-hydrogen", provider: "gemini", text: true, arabicQuality: "HIGH", structuredJson: true, toolCalling: true, longContext: true, vision: true, reasoning: true, streaming: true },
+  { model: "gemini-2.5-pro", provider: "gemini", text: true, arabicQuality: "HIGH", structuredJson: true, toolCalling: true, longContext: true, vision: true, reasoning: true, streaming: true },
+  { model: "gemini-2.5-flash", provider: "gemini", text: true, arabicQuality: "HIGH", structuredJson: true, toolCalling: true, longContext: true, vision: true, reasoning: false, streaming: true },
+  { model: "gemini-3.1-flash-lite", provider: "gemini", text: true, arabicQuality: "MEDIUM", structuredJson: true, toolCalling: true, longContext: true, vision: false, reasoning: false, streaming: true },
+  { model: "glm-5.3-flash", provider: "openai", text: true, arabicQuality: "HIGH", structuredJson: true, toolCalling: true, longContext: true, vision: false, reasoning: true, streaming: true },
+  { model: "gpt-4o", provider: "openai", text: true, arabicQuality: "HIGH", structuredJson: true, toolCalling: true, longContext: true, vision: true, reasoning: true, streaming: true },
+  { model: "gpt-4o-mini", provider: "openai", text: true, arabicQuality: "HIGH", structuredJson: true, toolCalling: true, longContext: true, vision: true, reasoning: false, streaming: true },
+  { model: "claude-sonnet-4", provider: "anthropic", text: true, arabicQuality: "HIGH", structuredJson: true, toolCalling: true, longContext: true, vision: true, reasoning: true, streaming: true },
+  { model: "deepseek-chat", provider: "deepseek", text: true, arabicQuality: "MEDIUM", structuredJson: true, toolCalling: true, longContext: true, vision: false, reasoning: true, streaming: true },
+  { model: "qwen2.5:14b", provider: "ollama", text: true, arabicQuality: "MEDIUM", structuredJson: true, toolCalling: false, longContext: false, vision: false, reasoning: false, streaming: true },
+  { model: "wasit-offline-local", provider: "local", text: true, arabicQuality: "HIGH", structuredJson: true, toolCalling: true, longContext: false, vision: false, reasoning: false, streaming: false },
+];
+
+function toPublicAiSettings(): AiSettingsPublic & {
+  customInstructions?: string;
+  responseTone?: string;
+  responseVerbosity?: string;
+  languagePreference?: string;
+  modelCapabilities?: ModelCapabilityEntry[];
+} {
   const store = getStore();
   const s = store.aiSettings;
-  const hasApiKey = Boolean(s?.encryptedApiKey);
+  const hasApiKey = Boolean(s?.encryptedApiKey || ((s?.operationMode || "openai") === "openai" && process.env.CUSTOM_AI_API_KEY?.trim()));
   const envGemini = Boolean(
     process.env.GEMINI_API_KEY?.trim() && process.env.GEMINI_API_KEY.trim() !== "MY_GEMINI_API_KEY"
   );
   return {
-    operationMode: s?.operationMode || "hybrid",
-    activeModel: s?.activeModel || ACTIVE_AI_MODEL,
+    operationMode: s?.operationMode || "openai",
+    activeModel: s?.activeModel || process.env.CUSTOM_AI_MODEL || "glm-5.3-flash",
+    customBaseUrl:
+      s?.customBaseUrl !== undefined
+        ? s.customBaseUrl
+        : process.env.CUSTOM_AI_BASE_URL || null,
     hasApiKey,
     maskedApiKey: hasApiKey ? "••••••••••••" : null,
     hasServerEnvGeminiKey: envGemini,
     dailyMessageLimit: s?.dailyMessageLimit ?? 50,
     customKbEnabled: s?.customKbEnabled !== false,
+    customInstructions: s?.customInstructions || "",
+    responseTone: s?.responseTone || "balanced",
+    responseVerbosity: s?.responseVerbosity || "medium",
+    languagePreference: s?.languagePreference || "auto",
+    modelCapabilities: MODEL_CAPABILITY_REGISTRY,
     updatedAt: s?.updatedAt || null,
     updatedByName: s?.updatedByName || null,
   };
@@ -568,7 +642,11 @@ export function createAiRouter(deps: AiRouterDeps): express.Router {
 
           const runtimeConfig = getOfficeAiRuntimeConfig();
           const engineConfig = getPublicBotEngineConfig();
-          const requestedEngineMode = body.engineMode || engineConfig.engineMode || "OFFLINE_LOCAL";
+          const requestedEngineMode = engineConfig.engineMode || body.engineMode || "OFFLINE_LOCAL";
+          const primaryCfg = engineConfig.providers?.[engineConfig.primaryProvider];
+          if (requestedEngineMode === "CUSTOM_MULTI_MODEL" && primaryCfg?.enabled && primaryCfg?.model) {
+            runtimeConfig.activeModel = primaryCfg.model;
+          }
           const budgetExhausted = usageBefore.monthlyTokensUsed >= usageBefore.monthlyTokenBudget;
           const isLocalSovereign =
             store.botOperatingMode === "LOCAL_SOVEREIGN" || requestedEngineMode === "OFFLINE_LOCAL";
@@ -748,6 +826,11 @@ export function createAiRouter(deps: AiRouterDeps): express.Router {
             outputTokens = aiResult.outputTokens;
             totalTokens = aiResult.totalTokens;
             toolCallsExecuted = aiResult.toolCallsExecuted;
+            finalizeAndEnqueueConversation({
+              previousThreadId: thread.id,
+              actorUserId: actor.userId,
+              actorName: actor.userName,
+            });
           } catch {
             // ZERO-FAILURE SEAMLESS FALLBACK to Permission-Scoped Local Knowledge & Query Engine
             const localRes = await runLocalPermissionScopedAssistant({
@@ -920,6 +1003,116 @@ export function createAiRouter(deps: AiRouterDeps): express.Router {
   });
 
   // -------------------------------------------------------------------------
+  // POST /messages/stream — Real-Time SSE Step-by-Step Agent Streaming
+  // -------------------------------------------------------------------------
+  router.post("/messages/stream", deps.requireAuth, async (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    const sendEvent = (event: string, data: unknown) => {
+      try {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      } catch {
+        // Ignore closed stream
+      }
+    };
+
+    const heartbeat = setInterval(() => {
+      sendEvent("ping", { ts: Date.now() });
+    }, 15_000);
+
+    try {
+      const actor = getActorFromReq(req, deps.getClientIp);
+      const message = String(req.body?.message || "").trim();
+      const lang = resolveRequestLanguage(req, req.body?.language);
+      if (!message) {
+        sendEvent("error", { message: lang === "ar" ? "يرجى كتابة الرسالة" : "Message is required" });
+        res.end();
+        return;
+      }
+
+      const plan = planOperationalCommand(message, "LOCAL-FIRST");
+      sendEvent("plan", {
+        planId: plan.planId,
+        stepsCount: plan.steps.length,
+        missingSlots: plan.missingSlots || [],
+        steps: plan.steps.map((s) => ({ stepKey: s.stepKey, toolName: s.toolName, labelAr: s.labelAr })),
+      });
+
+      const results: Array<{ toolName: string; result: unknown }> = [];
+      for (const step of plan.steps) {
+        sendEvent("step_start", { stepKey: step.stepKey, toolName: step.toolName, labelAr: step.labelAr });
+        const out = await executeGovernedBotTool(step.toolName, step.args || {}, {
+          actor,
+          threadId: String(req.body?.threadId || `stream-${plan.planId}`),
+          messageId: `msg-${crypto.randomUUID()}`,
+          language: lang,
+          richCards: [],
+          proposals: [],
+          traces: [],
+          channel: "WEB_DRAWER",
+          originalRequest: message,
+        });
+        results.push({ toolName: step.toolName, result: out });
+        sendEvent("step_done", { stepKey: step.stepKey, toolName: step.toolName, result: out });
+      }
+
+      sendEvent("done", {
+        planId: plan.planId,
+        executedCount: results.length,
+        missingSlots: plan.missingSlots || [],
+        results,
+      });
+    } catch (err) {
+      sendEvent("error", { message: err instanceof Error ? err.message : "Streaming error" });
+    } finally {
+      clearInterval(heartbeat);
+      res.end();
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // GET /observability — Live Agent Telemetry, Skills, Circuit Breaker & Bottlenecks
+  // -------------------------------------------------------------------------
+  router.get("/observability", deps.requireAuth, (req, res, next) => {
+    try {
+      const actor = getActorFromReq(req, deps.getClientIp);
+      if (!actor.isOwner && !actor.isDeveloperGodMode && !actor.roles.includes("General Manager")) {
+        throw new AuthorizationError("هذه اللوحة متاحة للمالك والمدير العام والمطور فقط.");
+      }
+      const store = getStore();
+      const audits = queryBotForensicAudit({ limit: 500 });
+      const totalExecutions = audits.length;
+      const successCount = audits.filter((a) => a.observedEffect?.result === "SUCCESS").length;
+      const successRatePct = totalExecutions > 0 ? Math.round((successCount / totalExecutions) * 100) : 100;
+      const activeSkills = (store.botLearnedSkills || []).filter((s) => s.status === "ACTIVE").length;
+      const totalSkills = (store.botLearnedSkills || []).length;
+      const overdueInvoices = (store.invoices || []).filter(
+        (i) => i.status === "ISSUED" || i.status === "PARTIALLY_PAID"
+      ).length;
+      const stalledRequests = (store.requests || []).filter((r) => r.status === "OPEN").length;
+      const pendingTasks = (store.botEmployeeTasks || []).filter((t) => t.status === "PENDING").length;
+
+      res.json({
+        successRatePct,
+        totalExecutions,
+        activeSkills,
+        totalSkills,
+        circuitBreakers: getBotCircuitBreakerStatus(),
+        proactiveBottlenecks: {
+          overdueInvoices,
+          stalledRequests,
+          pendingTasks,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // -------------------------------------------------------------------------
   // POST /proposals/:id/approve — Execute approved L3/L4 proposal
   // -------------------------------------------------------------------------
   router.post("/proposals/:id/approve", deps.requireAuth, async (req, res, next) => {
@@ -944,6 +1137,85 @@ export function createAiRouter(deps: AiRouterDeps): express.Router {
       });
 
       res.json({ proposal: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // POST /proposals/:id/edit-and-approve — Enterprise Three-Option Rule (Modify Args & Execute)
+  // -------------------------------------------------------------------------
+  router.post("/proposals/:id/edit-and-approve", deps.requireAuth, async (req, res, next) => {
+    try {
+      const schema = z.object({
+        args: z.record(z.string(), z.unknown()).optional(),
+        reason: z.string().max(400).optional(),
+        confirmedCode: z.string().max(60).optional(),
+      });
+      const body = schema.parse(req.body || {});
+      const actor = getActorFromReq(req, deps.getClientIp);
+      const lang = resolveRequestLanguage(req);
+      const store = getStore();
+      const proposal = store.aiProposals.find((p) => p.id === req.params.id);
+      if (!proposal) throw new NotFoundError(lang === "ar" ? "مقترح الإجراء" : "Action proposal");
+      if (proposal.userId !== actor.userId && !actor.isDeveloperGodMode) {
+        throw new AuthorizationError(
+          lang === "ar"
+            ? "لا يمكنك تعديل مقترح يخص مستخدماً آخر."
+            : "You cannot modify another user's action proposal."
+        );
+      }
+      if (proposal.status !== "PENDING") {
+        throw new ValidationError(
+          lang === "ar"
+            ? "لا يمكن تعديل مقترح تمت معالجته مسبقاً."
+            : "Cannot modify a proposal that is no longer pending."
+        );
+      }
+      if (body.args && typeof body.args === "object") {
+        proposal.payload = { ...(proposal.payload || {}), ...body.args };
+        saveStore();
+      }
+      const idempotencyKey = req.headers["idempotency-key"]?.toString();
+      const updated = await approveAndExecuteProposal({
+        proposalId: req.params.id,
+        actor,
+        language: lang,
+        idempotencyKey,
+        reason: body.reason,
+        confirmedCode: body.confirmedCode,
+        notifyManagement: deps.notifyManagement,
+      });
+
+      res.json({ proposal: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // POST /undo/:undoId — 1-Click Rollback of an Executed Bot Mutation
+  // -------------------------------------------------------------------------
+  router.post("/undo/:undoId", deps.requireAuth, async (req, res, next) => {
+    try {
+      const actor = getActorFromReq(req, deps.getClientIp);
+      const lang = resolveRequestLanguage(req);
+      const result = await executeGovernedBotTool(
+        "undo_bot_action",
+        { undoId: req.params.undoId },
+        {
+          actor,
+          threadId: `undo-${req.params.undoId}`,
+          messageId: `undo-msg-${crypto.randomUUID()}`,
+          language: lang,
+          richCards: [],
+          proposals: [],
+          traces: [],
+          channel: "WEB_DRAWER",
+          originalRequest: `Undo action ${req.params.undoId}`,
+        }
+      );
+      res.json({ ok: Boolean((result as { ok?: boolean })?.ok), result });
     } catch (err) {
       next(err);
     }
@@ -1097,10 +1369,15 @@ export function createAiRouter(deps: AiRouterDeps): express.Router {
           .enum(["hybrid", "gemini", "openai", "openrouter", "local_only"])
           .optional(),
         activeModel: z.string().trim().min(2).max(100).optional(),
+        customBaseUrl: z.string().trim().max(500).nullable().optional(),
         apiKey: z.string().trim().max(300).optional(),
         clearApiKey: z.boolean().optional(),
         dailyMessageLimit: z.number().int().min(5).max(500).optional(),
         customKbEnabled: z.boolean().optional(),
+        customInstructions: z.string().trim().max(2000).optional(),
+        responseTone: z.enum(["formal", "balanced", "concise"]).optional(),
+        responseVerbosity: z.enum(["short", "medium", "detailed"]).optional(),
+        languagePreference: z.enum(["auto", "ar", "en"]).optional(),
       });
 
       const body = schema.parse(req.body || {});
@@ -1111,6 +1388,10 @@ export function createAiRouter(deps: AiRouterDeps): express.Router {
         encryptedApiKey: null,
         dailyMessageLimit: 50,
         customKbEnabled: true,
+        customInstructions: "",
+        responseTone: "balanced" as const,
+        responseVerbosity: "medium" as const,
+        languagePreference: "auto" as const,
         updatedAt: null,
         updatedByUserId: null,
         updatedByName: null,
@@ -1118,9 +1399,20 @@ export function createAiRouter(deps: AiRouterDeps): express.Router {
 
       const nextOperationMode = body.operationMode || prev.operationMode;
       const nextActiveModel = body.activeModel || prev.activeModel || ACTIVE_AI_MODEL;
+      const nextCustomBaseUrl =
+        body.customBaseUrl !== undefined
+          ? body.customBaseUrl
+            ? body.customBaseUrl.trim()
+            : null
+          : prev.customBaseUrl ?? null;
       const nextDailyLimit = body.dailyMessageLimit ?? prev.dailyMessageLimit ?? 50;
       const nextCustomKbEnabled =
         typeof body.customKbEnabled === "boolean" ? body.customKbEnabled : prev.customKbEnabled;
+      const nextCustomInstructions =
+        typeof body.customInstructions === "string" ? body.customInstructions : (prev.customInstructions || "");
+      const nextTone = body.responseTone || prev.responseTone || "balanced";
+      const nextVerbosity = body.responseVerbosity || prev.responseVerbosity || "medium";
+      const nextLangPref = body.languagePreference || prev.languagePreference || "auto";
 
       let nextEncryptedKey = prev.encryptedApiKey;
       let keyAction: "UNCHANGED" | "UPDATED" | "CLEARED" = "UNCHANGED";
@@ -1136,13 +1428,39 @@ export function createAiRouter(deps: AiRouterDeps): express.Router {
       store.aiSettings = {
         operationMode: nextOperationMode,
         activeModel: nextActiveModel,
+        customBaseUrl: nextCustomBaseUrl,
         encryptedApiKey: nextEncryptedKey,
         dailyMessageLimit: nextDailyLimit,
         customKbEnabled: nextCustomKbEnabled,
+        customInstructions: nextCustomInstructions,
+        responseTone: nextTone,
+        responseVerbosity: nextVerbosity,
+        languagePreference: nextLangPref,
         updatedAt: nowIso,
         updatedByUserId: actor.userId,
         updatedByName: actor.userName,
       };
+
+      // Keep botEngineConfig synchronized with Assistant Settings mode/model/URL
+      if (store.botEngineConfig) {
+        store.botEngineConfig.engineMode =
+          nextOperationMode === "local_only" ? "OFFLINE_LOCAL" : "CUSTOM_MULTI_MODEL";
+        if (nextOperationMode === "openai") {
+          store.botEngineConfig.primaryProvider = "openai";
+          if (store.botEngineConfig.providers?.openai) {
+            store.botEngineConfig.providers.openai.enabled = true;
+            store.botEngineConfig.providers.openai.model = nextActiveModel;
+            if (nextCustomBaseUrl !== undefined) {
+              store.botEngineConfig.providers.openai.baseUrl = nextCustomBaseUrl;
+            }
+            if (nextEncryptedKey) {
+              store.botEngineConfig.providers.openai.encryptedApiKey = nextEncryptedKey;
+            }
+          }
+        }
+        store.botEngineConfig.updatedAt = nowIso;
+        store.botEngineConfig.updatedByUserId = actor.userId;
+      }
 
       // Record in immutable Audit Log — NEVER logging raw API key!
       appendAuditLog({
@@ -1190,6 +1508,7 @@ export function createAiRouter(deps: AiRouterDeps): express.Router {
           .enum(["hybrid", "gemini", "openai", "openrouter", "local_only"])
           .optional(),
         activeModel: z.string().trim().max(100).optional(),
+        customBaseUrl: z.string().trim().max(500).nullable().optional(),
         apiKey: z.string().trim().max(300).optional(),
       });
       const body = schema.parse(req.body || {});
@@ -1197,12 +1516,15 @@ export function createAiRouter(deps: AiRouterDeps): express.Router {
 
       const effectiveMode = body.operationMode || saved.operationMode;
       const effectiveModel = body.activeModel || saved.activeModel;
+      const effectiveBaseUrl =
+        body.customBaseUrl !== undefined ? body.customBaseUrl : saved.customBaseUrl;
       const effectiveKey =
         body.apiKey && !/^[•*]+$/.test(body.apiKey) ? body.apiKey : saved.apiKey;
 
       const result = await testAiProviderConnection({
         operationMode: effectiveMode,
         activeModel: effectiveModel,
+        customBaseUrl: effectiveBaseUrl,
         apiKey: effectiveKey,
         language: lang,
       });
@@ -1530,8 +1852,9 @@ export function createAiRouter(deps: AiRouterDeps): express.Router {
   router.get("/bot/control-center", deps.requireAuth, (req, res, next) => {
     try {
       const actor = getActorFromReq(req, deps.getClientIp);
-      if (!actor.isOwner && !hasAiPerm(actor, ["office:manage"])) {
-        res.status(403).json({ error: "الوصول لمركز التحكم التنفيذي يتطلب صلاحية إدارة المكتب" });
+      const isGm = actor.roles.some((r) => r === "General Manager" || r === "GENERAL_MANAGER");
+      if (!actor.isOwner && !isGm && !hasAiPerm(actor, ["office:manage"])) {
+        res.status(403).json({ error: "الوصول لمركز التحكم التنفيذي يتطلب صلاحية إدارة المكتب أو المدير العام" });
         return;
       }
       const overview = getExecutiveIntelligenceOverview({
@@ -1546,12 +1869,31 @@ export function createAiRouter(deps: AiRouterDeps): express.Router {
       });
       res.json({
         pilotMode: getPilotMode(),
+        engineConfig: getPublicBotEngineConfig(),
         supervisor: getSupervisorHealthSnapshot(),
         incidents: overview.incidents,
         awareness: overview.awareness,
         learnedPatterns: listLearnedPatterns(),
         forensicAudit: queryBotForensicAudit({ limit: 50 }),
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/bot/v3/self-train", deps.requireAuth, async (req, res, next) => {
+    try {
+      const actor = getActorFromReq(req, deps.getClientIp);
+      const lang: "ar" | "en" = req.body?.language === "en" ? "en" : "ar";
+      assertCanManageAssistantSettings(actor, lang);
+      const focusDomains = Array.isArray(req.body?.focusDomains)
+        ? (req.body.focusDomains as string[]).slice(0, 8)
+        : undefined;
+      const result = await runAutonomousTeacherDistillation({
+        actorUserId: actor.userId,
+        focusDomains,
+      });
+      res.json({ result });
     } catch (err) {
       next(err);
     }

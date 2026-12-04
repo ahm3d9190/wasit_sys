@@ -108,11 +108,12 @@ export function ForgotPasswordModal({
       setOwnerError(t("يرجى إدخال مفتاح الاسترداد الاحتياطي أو رمز المطور لمرة واحدة.", "Enter your backup recovery key or developer token."));
       return;
     }
-    if (strength.score < 5) {
+    const classesMet = [strength.checks.lower, strength.checks.digit, strength.checks.symbol].filter(Boolean).length;
+    if (!strength.checks.length || classesMet < 2) {
       setOwnerError(
         t(
-          "يجب أن تتكون كلمة المرور الجديدة من 10 أحرف على الأقل وتتضمن حرفاً كبيراً وصغيراً ورقماً ورمزاً خاصاً.",
-          "New password must be at least 10 characters with uppercase, lowercase, number, and special symbol."
+          "يجب أن تتكون كلمة المرور الجديدة من 8 أحرف على الأقل وتجمع بين فئتين على الأقل (أحرف عربية أو إنجليزية، أرقام، أو رموز خاصة).",
+          "New password must be at least 8 characters and combine at least 2 classes (Arabic/English letters, digits, or special symbols)."
         )
       );
       return;

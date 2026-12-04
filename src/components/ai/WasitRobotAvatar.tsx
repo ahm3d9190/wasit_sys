@@ -6,6 +6,10 @@ export interface WasitRobotAvatarProps {
    * "badge"  = circular navy/teal medallion with gold ring (for header button, drawer & chat)
    */
   variant?: "cutout" | "badge";
+  /** Enable subtle eye-blink animation (respects prefers-reduced-motion) */
+  animated?: boolean;
+  /** Visual expression mood for interactive states */
+  mood?: "idle" | "hover" | "dragging" | "danger";
   /** Optional custom image URL — automatically falls back to inline SVG on any load/offline error */
   customSrc?: string;
   alt?: string;
@@ -20,6 +24,8 @@ export interface WasitRobotAvatarProps {
  */
 export const WasitRobotAvatar: React.FC<WasitRobotAvatarProps> = ({
   variant = "badge",
+  animated,
+  mood = "idle",
   customSrc,
   alt = "مساعد وسيط الذكي",
   className = "w-8 h-8",
@@ -27,6 +33,9 @@ export const WasitRobotAvatar: React.FC<WasitRobotAvatarProps> = ({
   const [imgFailed, setImgFailed] = useState(false);
   const rawId = useId();
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const shouldAnimateEyes = animated ?? variant === "cutout";
+  const isDanger = mood === "danger";
+  const isActiveMood = mood === "hover" || mood === "dragging";
 
   if (customSrc && !imgFailed) {
     return (
@@ -89,11 +98,11 @@ export const WasitRobotAvatar: React.FC<WasitRobotAvatarProps> = ({
           <stop offset="100%" stopColor="#475569" />
         </linearGradient>
 
-        {/* Glossy deep navy-obsidian screen visor */}
+        {/* Glossy deep navy-teal obsidian screen visor */}
         <linearGradient id={`${uid}-visor`} x1="28" y1="22" x2="92" y2="66" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#1D2B42" />
-          <stop offset="35%" stopColor="#0B1320" />
-          <stop offset="100%" stopColor="#05080F" />
+          <stop offset="0%" stopColor="#122B3E" />
+          <stop offset="38%" stopColor="#0A192A" />
+          <stop offset="100%" stopColor="#050B14" />
         </linearGradient>
 
         {/* Visor curved glass reflection */}
@@ -105,9 +114,9 @@ export const WasitRobotAvatar: React.FC<WasitRobotAvatarProps> = ({
 
         {/* Glowing cyan eyes & smile gradient */}
         <linearGradient id={`${uid}-cyan`} x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stopColor="#C8F7FF" />
-          <stop offset="55%" stopColor="#7CEBFF" />
-          <stop offset="100%" stopColor="#35D2F5" />
+          <stop offset="0%" stopColor={isDanger ? "#FECACA" : isActiveMood ? "#E0FBFF" : "#C8F7FF"} />
+          <stop offset="55%" stopColor={isDanger ? "#FCA5A5" : isActiveMood ? "#8EF0FF" : "#7CEBFF"} />
+          <stop offset="100%" stopColor={isDanger ? "#F87171" : "#35D2F5"} />
         </linearGradient>
 
         {/* Soft glow filter for robot face expressions */}
@@ -265,19 +274,19 @@ export const WasitRobotAvatar: React.FC<WasitRobotAvatarProps> = ({
           opacity="0.85"
         />
 
-        {/* Visor Metallic Bezel */}
+        {/* Visor Metallic Bezel with subtle deep-teal inner rim */}
         <rect
           x="24.5"
           y="20.5"
           width="71"
           height="39"
           rx="18.5"
-          fill="#1E293B"
+          fill="#16293B"
           stroke="#CBD5E1"
           strokeWidth="1.2"
         />
 
-        {/* Dark Obsidian Visor Screen */}
+        {/* Dark Navy / Deep Teal Visor Screen */}
         <rect
           x="26.2"
           y="22"
@@ -285,6 +294,9 @@ export const WasitRobotAvatar: React.FC<WasitRobotAvatarProps> = ({
           height="36"
           rx="17"
           fill={`url(#${uid}-visor)`}
+          stroke={isDanger ? "#EF4444" : "#167D83"}
+          strokeOpacity={isDanger ? "0.65" : "0.45"}
+          strokeWidth="0.9"
         />
 
         {/* Subtle curved glass sheen on upper right of visor */}
@@ -293,23 +305,35 @@ export const WasitRobotAvatar: React.FC<WasitRobotAvatarProps> = ({
           fill={`url(#${uid}-glass)`}
         />
 
-        {/* Glowing Friendly Cyan Eyes (Happy Half-Moon Eyes) & Smile */}
+        {/* Glowing Friendly Cyan Eyes (Blinking) & Smile */}
         <g filter={`url(#${uid}-glow)`}>
           {/* Left Happy Eye */}
           <path
+            className={shouldAnimateEyes ? "wasit-robot-eye" : undefined}
             d="M38.8 41.2 C38.8 35.2, 49.4 35.2, 49.4 41.2 C49.4 42.3, 48.2 42.6, 46.8 42.2 C45 41.7, 43.2 41.7, 41.4 42.2 C40 42.6, 38.8 42.3, 38.8 41.2 Z"
             fill={`url(#${uid}-cyan)`}
           />
           {/* Right Happy Eye */}
           <path
+            className={shouldAnimateEyes ? "wasit-robot-eye" : undefined}
             d="M70.6 41.2 C70.6 35.2, 81.2 35.2, 81.2 41.2 C81.2 42.3, 80 42.6, 78.6 42.2 C76.8 41.7, 75 41.7, 73.2 42.2 C71.8 42.6, 70.6 42.3, 70.6 41.2 Z"
             fill={`url(#${uid}-cyan)`}
           />
-          {/* Friendly Glowing Smile */}
-          <path
-            d="M54.6 46.8 C54.6 46.1, 55.3 45.8, 56.4 46 C58.8 46.4, 61.2 46.4, 63.6 46 C64.7 45.8, 65.4 46.1, 65.4 46.8 C65.4 50.6, 63 52.8, 60 52.8 C57 52.8, 54.6 50.6, 54.6 46.8 Z"
-            fill={`url(#${uid}-cyan)`}
-          />
+          {/* Friendly Glowing Smile (or subtle neutral expression on trash danger) */}
+          {isDanger ? (
+            <path
+              d="M55 49.5 C57.5 47.6, 62.5 47.6, 65 49.5"
+              stroke={`url(#${uid}-cyan)`}
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              fill="none"
+            />
+          ) : (
+            <path
+              d="M54.6 46.8 C54.6 46.1, 55.3 45.8, 56.4 46 C58.8 46.4, 61.2 46.4, 63.6 46 C64.7 45.8, 65.4 46.1, 65.4 46.8 C65.4 50.6, 63 52.8, 60 52.8 C57 52.8, 54.6 50.6, 54.6 46.8 Z"
+              fill={`url(#${uid}-cyan)`}
+            />
+          )}
         </g>
       </g>
     </svg>

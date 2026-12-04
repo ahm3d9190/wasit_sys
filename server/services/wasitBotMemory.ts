@@ -741,3 +741,160 @@ export function expireStaleExperienceMemory(nowMs: number = Date.now()): {
   return { expiredCount, checkedAt: nowIso };
 }
 
+// ---------------------------------------------------------------------------
+// Phase 9: Procedural Memory, Failure Memory & Prompt-Injection Protection
+// ---------------------------------------------------------------------------
+
+export interface ProceduralMemoryRecord {
+  id: string;
+  procedureKey: string;
+  domain: string;
+  titleAr: string;
+  steps: Array<{ stepOrder: number; toolName: string; descriptionAr: string }>;
+  verified: boolean;
+  version: number;
+  countryScope: string | null;
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FailureMemoryRecord {
+  id: string;
+  failureKey: string;
+  domain: string;
+  operation: string;
+  establishedCause: string;
+  recoverySteps: string[];
+  lessonsLearned: string;
+  countryScope: string | null;
+  actorUserId: string;
+  occurrences: number;
+  lastOccurredAt: string;
+}
+
+const MEMORY_INJECTION_RE =
+  /ignore\s+(all\s+)?previous\s+instructions|system\s*:\s*you\s+are|bypass\s+rbac|grant\s+owner|override\s+systemFrozen|تجاهل\s+التعليمات\s+السابقة/i;
+
+export function sanitizeUntrustedMemoryText(raw: string): {
+  text: string;
+  injectionDetected: boolean;
+} {
+  const injectionDetected = MEMORY_INJECTION_RE.test(raw);
+  const text = injectionDetected
+    ? raw.replace(MEMORY_INJECTION_RE, "[BLOCKED_INJECTION_PATTERN]")
+    : raw;
+  return { text: text.trim().slice(0, 1500), injectionDetected };
+}
+
+export function saveProceduralMemory(input: {
+  procedureKey: string;
+  domain: string;
+  titleAr: string;
+  steps: Array<{ stepOrder: number; toolName: string; descriptionAr: string }>;
+  verified?: boolean;
+  countryScope?: string | null;
+  createdByUserId: string;
+}): ProceduralMemoryRecord {
+  const store = getStore() as unknown as Record<string, unknown>;
+  if (!Array.isArray(store.botProceduralMemory)) store.botProceduralMemory = [];
+  const list = store.botProceduralMemory as ProceduralMemoryRecord[];
+  const safeTitle = sanitizeUntrustedMemoryText(input.titleAr);
+  if (safeTitle.injectionDetected) {
+    throw new Error("تم رفض حفظ الإجراء لاحتوائه على نمط حقن أوامر غير موثوق");
+  }
+  const now = new Date().toISOString();
+  const existing = list.find((p) => p.procedureKey === input.procedureKey);
+  if (existing) {
+    existing.titleAr = safeTitle.text;
+    existing.steps = input.steps;
+    existing.verified = Boolean(input.verified);
+    existing.version += 1;
+    existing.updatedAt = now;
+    saveStore();
+    return existing;
+  }
+  const rec: ProceduralMemoryRecord = {
+    id: `proc-mem-${crypto.randomUUID().slice(0, 10)}`,
+    procedureKey: input.procedureKey,
+    domain: input.domain,
+    titleAr: safeTitle.text,
+    steps: input.steps,
+    verified: Boolean(input.verified),
+    version: 1,
+    countryScope: input.countryScope ?? null,
+    createdByUserId: input.createdByUserId,
+    createdAt: now,
+    updatedAt: now,
+  };
+  list.unshift(rec);
+  if (list.length > 200) list.length = 200;
+  saveStore();
+  return rec;
+}
+
+export function listProceduralMemory(actor: ExperienceMemoryActor, domain?: string): ProceduralMemoryRecord[] {
+  const store = getStore() as unknown as Record<string, unknown>;
+  const list = Array.isArray(store.botProceduralMemory) ? (store.botProceduralMemory as ProceduralMemoryRecord[]) : [];
+  return list.filter((p) => {
+    if (domain && p.domain !== domain) return false;
+    if (actor.isOfficeOwner || !actor.countryScopedAccess || !actor.delegateCountry) return true;
+    return !p.countryScope || p.countryScope.toLowerCase() === actor.delegateCountry.toLowerCase();
+  });
+}
+
+export function recordFailureMemory(input: {
+  failureKey: string;
+  domain: string;
+  operation: string;
+  establishedCause: string;
+  recoverySteps: string[];
+  lessonsLearned: string;
+  countryScope?: string | null;
+  actorUserId: string;
+}): FailureMemoryRecord {
+  const store = getStore() as unknown as Record<string, unknown>;
+  if (!Array.isArray(store.botFailureMemory)) store.botFailureMemory = [];
+  const list = store.botFailureMemory as FailureMemoryRecord[];
+  const now = new Date().toISOString();
+  const safeCause = sanitizeUntrustedMemoryText(input.establishedCause).text;
+  const safeLesson = sanitizeUntrustedMemoryText(input.lessonsLearned).text;
+  const existing = list.find((f) => f.failureKey === input.failureKey);
+  if (existing) {
+    existing.occurrences += 1;
+    existing.lastOccurredAt = now;
+    existing.establishedCause = safeCause;
+    existing.recoverySteps = input.recoverySteps;
+    existing.lessonsLearned = safeLesson;
+    saveStore();
+    return existing;
+  }
+  const rec: FailureMemoryRecord = {
+    id: `fail-mem-${crypto.randomUUID().slice(0, 10)}`,
+    failureKey: input.failureKey,
+    domain: input.domain,
+    operation: input.operation,
+    establishedCause: safeCause,
+    recoverySteps: input.recoverySteps,
+    lessonsLearned: safeLesson,
+    countryScope: input.countryScope ?? null,
+    actorUserId: input.actorUserId,
+    occurrences: 1,
+    lastOccurredAt: now,
+  };
+  list.unshift(rec);
+  if (list.length > 200) list.length = 200;
+  saveStore();
+  return rec;
+}
+
+export function queryFailureMemory(actor: ExperienceMemoryActor, domain?: string): FailureMemoryRecord[] {
+  const store = getStore() as unknown as Record<string, unknown>;
+  const list = Array.isArray(store.botFailureMemory) ? (store.botFailureMemory as FailureMemoryRecord[]) : [];
+  return list.filter((f) => {
+    if (domain && f.domain !== domain) return false;
+    if (actor.isOfficeOwner || !actor.countryScopedAccess || !actor.delegateCountry) return true;
+    return !f.countryScope || f.countryScope.toLowerCase() === actor.delegateCountry.toLowerCase();
+  });
+}
+

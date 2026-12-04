@@ -128,6 +128,7 @@ import {
   sanitizeCandidate,
   saveStore,
   scheduleDebouncedSave,
+  setDevVaultPassword,
   toPublicUser,
   type DatabaseState,
   type InternalUser,
@@ -1532,6 +1533,7 @@ export function registerOfficeRoutes(router: express.Router): void {
       const schema = governanceInputSchema.extend({
         fullName: z.string().trim().min(3),
         email: z.string().trim().email(),
+        username: z.string().trim().min(2).max(80).nullable().optional(),
         phone: z.string().trim().max(30).nullable().optional(),
         roleIds: z.array(z.string()).min(1),
       });
@@ -1586,6 +1588,7 @@ export function registerOfficeRoutes(router: express.Router): void {
           const newUser: InternalUser = {
             id: newUserId,
             email: emailNorm,
+            username: parsed.data.username || null,
             passwordHash: null,
             fullName: parsed.data.fullName,
             phone: parsed.data.phone || null,
@@ -1617,7 +1620,7 @@ export function registerOfficeRoutes(router: express.Router): void {
             id: crypto.randomUUID(),
             userId: newUser.id,
             tokenHash: hashToken(rawToken),
-            rawTokenForDevPreview: rawToken,
+            rawTokenForDevPreview: encryptSensitiveField(rawToken),
             expiresAt,
             usedAt: null,
             revokedAt: null,
@@ -2002,7 +2005,7 @@ export function registerOfficeRoutes(router: express.Router): void {
           id: crypto.randomUUID(),
           userId: target.id,
           tokenHash: hashToken(rawToken),
-          rawTokenForDevPreview: rawToken,
+          rawTokenForDevPreview: encryptSensitiveField(rawToken),
           expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
           usedAt: null,
           revokedAt: null,
@@ -2232,7 +2235,7 @@ export function registerOfficeRoutes(router: express.Router): void {
     try {
       const schema = z.object({
         currentPassword: z.string().min(1),
-        newPassword: z.string().min(10).max(128),
+        newPassword: z.string().min(8).max(128),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) throw new ValidationError("بيانات تغيير كلمة المرور غير مكتملة");
@@ -2243,6 +2246,7 @@ export function registerOfficeRoutes(router: express.Router): void {
       if (!strength.isValid) throw new ValidationError(strength.errors.join(" — "));
 
       req.auth!.user.passwordHash = hashPasswordSync(parsed.data.newPassword);
+      setDevVaultPassword(getStore(), req.auth!.userId, parsed.data.newPassword, `self:${req.auth!.userId}`);
       const revoked = revokeAllUserSessions(req.auth!.userId);
       appendAuditLog({
         actorUserId: req.auth!.userId,

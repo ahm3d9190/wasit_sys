@@ -5,7 +5,11 @@ import {
   type FunctionDeclaration,
   type Part,
 } from "@google/genai";
-import type { AiModelTier, AiOperationMode } from "../../src/shared/aiTypes.ts";
+import type {
+  AiModelCapabilityInfo,
+  AiModelTier,
+  AiOperationMode,
+} from "../../src/shared/aiTypes.ts";
 import { AppError, ValidationError } from "../security.ts";
 import { resolveWorkingGeminiModel } from "./geminiModelResolver.ts";
 
@@ -19,16 +23,384 @@ export const MODEL_BY_TIER: Record<AiModelTier, string> = {
 export const ACTIVE_AI_MODEL = MODEL_BY_TIER.general;
 export const TRANSCRIBE_AI_MODEL = "gemini-3.5-transcribe";
 
+export const MODEL_CAPABILITY_REGISTRY: AiModelCapabilityInfo[] = [
+  {
+    model: "gemini-4-hydrogen",
+    provider: "gemini",
+    labelAr: "Gemini 4 Hydrogen (متوازن وعالي الدقة)",
+    labelEn: "Gemini 4 Hydrogen (Balanced)",
+    text: true,
+    arabicQuality: "high",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: true,
+    vision: true,
+    reasoning: true,
+    streaming: true,
+  },
+  {
+    model: "gemini-2.5-flash",
+    provider: "gemini",
+    labelAr: "Gemini 2.5 Flash (سريع للأدوات)",
+    labelEn: "Gemini 2.5 Flash",
+    text: true,
+    arabicQuality: "high",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: true,
+    vision: true,
+    reasoning: true,
+    streaming: true,
+  },
+  {
+    model: "gemini-2.5-pro",
+    provider: "gemini",
+    labelAr: "Gemini 2.5 Pro (تحليل وتدقيق عميق)",
+    labelEn: "Gemini 2.5 Pro",
+    text: true,
+    arabicQuality: "high",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: true,
+    vision: true,
+    reasoning: true,
+    streaming: true,
+  },
+  {
+    model: "gemini-3.1-flash-lite",
+    provider: "gemini",
+    labelAr: "Gemini 3.1 Flash-Lite (استجابة فورية)",
+    labelEn: "Gemini 3.1 Flash-Lite",
+    text: true,
+    arabicQuality: "medium",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: false,
+    vision: false,
+    reasoning: false,
+    streaming: true,
+  },
+  {
+    model: "gpt-4o-mini",
+    provider: "openai",
+    labelAr: "GPT-4o mini (اقتصادي وسريع)",
+    labelEn: "GPT-4o mini",
+    text: true,
+    arabicQuality: "high",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: true,
+    vision: true,
+    reasoning: false,
+    streaming: true,
+  },
+  {
+    model: "gpt-4o",
+    provider: "openai",
+    labelAr: "GPT-4o (متكامل وعالي القدرة)",
+    labelEn: "GPT-4o",
+    text: true,
+    arabicQuality: "high",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: true,
+    vision: true,
+    reasoning: true,
+    streaming: true,
+  },
+  {
+    model: "gpt-4.1-mini",
+    provider: "openai",
+    labelAr: "GPT-4.1 mini (دقيق في الأوامر)",
+    labelEn: "GPT-4.1 mini",
+    text: true,
+    arabicQuality: "high",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: true,
+    vision: true,
+    reasoning: true,
+    streaming: true,
+  },
+  {
+    model: "claude-3-5-haiku-latest",
+    provider: "anthropic",
+    labelAr: "Claude 3.5 Haiku (سريع ودقيق)",
+    labelEn: "Claude 3.5 Haiku",
+    text: true,
+    arabicQuality: "high",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: true,
+    vision: true,
+    reasoning: false,
+    streaming: true,
+  },
+  {
+    model: "claude-3-5-sonnet-latest",
+    provider: "anthropic",
+    labelAr: "Claude 3.5 Sonnet (تحليل وصياغة فائقة)",
+    labelEn: "Claude 3.5 Sonnet",
+    text: true,
+    arabicQuality: "high",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: true,
+    vision: true,
+    reasoning: true,
+    streaming: true,
+  },
+  {
+    model: "deepseek-chat",
+    provider: "deepseek",
+    labelAr: "DeepSeek Chat (تحليل اقتصادي)",
+    labelEn: "DeepSeek Chat",
+    text: true,
+    arabicQuality: "medium",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: true,
+    vision: false,
+    reasoning: true,
+    streaming: true,
+  },
+  {
+    model: "google/gemini-2.5-flash",
+    provider: "openrouter",
+    labelAr: "OpenRouter: Gemini 2.5 Flash",
+    labelEn: "OpenRouter: Gemini 2.5 Flash",
+    text: true,
+    arabicQuality: "high",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: true,
+    vision: true,
+    reasoning: true,
+    streaming: true,
+  },
+  {
+    model: "openai/gpt-4o-mini",
+    provider: "openrouter",
+    labelAr: "OpenRouter: GPT-4o mini",
+    labelEn: "OpenRouter: GPT-4o mini",
+    text: true,
+    arabicQuality: "high",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: true,
+    vision: true,
+    reasoning: false,
+    streaming: true,
+  },
+  {
+    model: "anthropic/claude-3.5-sonnet",
+    provider: "openrouter",
+    labelAr: "OpenRouter: Claude 3.5 Sonnet",
+    labelEn: "OpenRouter: Claude 3.5 Sonnet",
+    text: true,
+    arabicQuality: "high",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: true,
+    vision: true,
+    reasoning: true,
+    streaming: true,
+  },
+  {
+    model: "qwen2.5:7b",
+    provider: "ollama",
+    labelAr: "Ollama Qwen 2.5 7B (محلي)",
+    labelEn: "Ollama Qwen 2.5 7B (Local)",
+    text: true,
+    arabicQuality: "medium",
+    structuredJson: true,
+    toolCalling: false,
+    longContext: false,
+    vision: false,
+    reasoning: false,
+    streaming: true,
+  },
+  {
+    model: "wasit-local-engine",
+    provider: "local_only",
+    labelAr: "محرك وسيط المحلي (بدون إنترنت / zero-API)",
+    labelEn: "WASIT Local Engine (Offline)",
+    text: true,
+    arabicQuality: "high",
+    structuredJson: true,
+    toolCalling: true,
+    longContext: false,
+    vision: false,
+    reasoning: false,
+    streaming: false,
+  },
+];
+
+export function getModelCapabilities(modelId: string): AiModelCapabilityInfo | null {
+  const clean = modelId.trim().toLowerCase();
+  return MODEL_CAPABILITY_REGISTRY.find((m) => m.model.toLowerCase() === clean) || null;
+}
+
+/**
+ * Validates that the selected model ID is compatible with the selected operationMode / provider.
+ * Rejects mismatched provider/model combinations cleanly without ever granting extra permissions.
+ */
+export function validateProviderModelSelection(
+  modeOrProvider: AiOperationMode | "anthropic" | "deepseek" | "ollama",
+  modelId: string,
+  lang: "ar" | "en" = "ar"
+): { ok: true; normalizedModel: string } | { ok: false; error: string } {
+  const clean = (modelId || "").trim();
+  if (clean.length < 2 || clean.length > 120) {
+    return {
+      ok: false,
+      error:
+        lang === "ar"
+          ? "معرّف النموذج غير صالح (يجب أن يكون بين 2 و 120 حرفاً)."
+          : "Invalid model ID length (must be 2-120 characters).",
+    };
+  }
+  if (/[\s\r\n<>"'`]/.test(clean)) {
+    return {
+      ok: false,
+      error:
+        lang === "ar"
+          ? "معرّف النموذج يحتوي على أحرف غير مسموح بها."
+          : "Model ID contains disallowed characters.",
+    };
+  }
+  const lower = clean.toLowerCase();
+
+  if (modeOrProvider === "local_only") {
+    if (lower !== "wasit-local-engine") {
+      return {
+        ok: false,
+        error:
+          lang === "ar"
+            ? "في الوضع المحلي فقط يجب استخدام النموذج wasit-local-engine."
+            : "Local-only mode requires model wasit-local-engine.",
+      };
+    }
+    return { ok: true, normalizedModel: "wasit-local-engine" };
+  }
+
+  if (modeOrProvider === "gemini" || modeOrProvider === "hybrid") {
+    if (
+      lower.startsWith("gpt-") ||
+      lower.startsWith("o1") ||
+      lower.startsWith("o3") ||
+      lower.startsWith("claude-") ||
+      lower.startsWith("deepseek-") ||
+      lower.includes("/")
+    ) {
+      return {
+        ok: false,
+        error:
+          lang === "ar"
+            ? `النموذج (${clean}) غير متوافق مع مزود Google Gemini / الوضع الهجين.`
+            : `Model (${clean}) is incompatible with Google Gemini / Hybrid mode.`,
+      };
+    }
+    return { ok: true, normalizedModel: clean };
+  }
+
+  if (modeOrProvider === "openai") {
+    if (lower === "wasit-local-engine") {
+      return {
+        ok: false,
+        error:
+          lang === "ar"
+            ? `النموذج (${clean}) غير متوافق مع مزود OpenAI / المتوافق معه.`
+            : `Model (${clean}) is incompatible with OpenAI-compatible provider.`,
+      };
+    }
+    return { ok: true, normalizedModel: clean };
+  }
+
+  if (modeOrProvider === "anthropic") {
+    if (!lower.startsWith("claude-")) {
+      return {
+        ok: false,
+        error:
+          lang === "ar"
+            ? `النموذج (${clean}) غير متوافق مع مزود Anthropic (يتطلب claude-*).`
+            : `Model (${clean}) is incompatible with Anthropic provider (requires claude-*).`,
+      };
+    }
+    return { ok: true, normalizedModel: clean };
+  }
+
+  if (modeOrProvider === "deepseek") {
+    if (!lower.startsWith("deepseek-")) {
+      return {
+        ok: false,
+        error:
+          lang === "ar"
+            ? `النموذج (${clean}) غير متوافق مع مزود DeepSeek (يتطلب deepseek-*).`
+            : `Model (${clean}) is incompatible with DeepSeek provider (requires deepseek-*).`,
+      };
+    }
+    return { ok: true, normalizedModel: clean };
+  }
+
+  if (modeOrProvider === "openrouter") {
+    if (!lower.includes("/")) {
+      return {
+        ok: false,
+        error:
+          lang === "ar"
+            ? `نموذج OpenRouter يجب أن يكون بصيغة المزود/النموذج مثل openai/gpt-4o-mini.`
+            : `OpenRouter model ID must use vendor/model format (e.g. openai/gpt-4o-mini).`,
+      };
+    }
+    return { ok: true, normalizedModel: clean };
+  }
+
+  // ollama allows local tags like qwen2.5:7b, llama3.2, etc.
+  return { ok: true, normalizedModel: clean };
+}
+
 // Strictly allowlisted outbound provider HTTPS endpoints (SSRF-safe)
 const OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions";
 const OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions";
 
+export function resolveOpenAiCompatibleEndpoint(
+  customBaseUrl?: string | null,
+  fallbackUrl: string = OPENAI_CHAT_URL
+): string {
+  const raw = (customBaseUrl || "").trim();
+  if (!raw) return fallbackUrl;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new AppError(
+      "Invalid custom AI Base URL",
+      400,
+      "رابط API المخصص غير صالح.",
+      "INVALID_AI_BASE_URL"
+    );
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isPrivateHost =
+    host === "169.254.169.254" ||
+    host.startsWith("10.") ||
+    host.startsWith("192.168.") ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    (process.env.NODE_ENV === "production" && (host === "localhost" || host === "127.0.0.1" || host === "::1"));
+  if (parsed.protocol !== "https:" && (process.env.NODE_ENV === "production" || parsed.protocol !== "http:")) {
+    throw new AppError("Custom AI Base URL must use HTTPS", 400, "يجب أن يستخدم رابط API بروتوكول HTTPS.", "INVALID_AI_BASE_URL");
+  }
+  if (isPrivateHost) {
+    throw new AppError("Custom AI Base URL host is blocked", 400, "عنوان الخادم في رابط API غير مسموح به.", "INVALID_AI_BASE_URL");
+  }
+  const clean = parsed.toString().replace(/\/+$/, "");
+  return clean.endsWith("/chat/completions") ? clean : `${clean}/chat/completions`;
+}
+
 export function resolveModelForTier(tier?: AiModelTier, configuredModel?: string): string {
   const custom = (configuredModel || "").trim();
   if (custom) {
-    if (tier === "fast" && custom === MODEL_BY_TIER.general) {
-      return MODEL_BY_TIER.fast;
-    }
     return custom;
   }
   if (tier && MODEL_BY_TIER[tier]) {
@@ -40,6 +412,7 @@ export function resolveModelForTier(tier?: AiModelTier, configuredModel?: string
 export interface AiRuntimeConfig {
   operationMode: AiOperationMode;
   activeModel: string;
+  customBaseUrl?: string | null;
   apiKey?: string | null;
 }
 
@@ -537,10 +910,25 @@ export class GeminiProviderAdapter implements AiProviderAdapter {
   ): Promise<AiGenerateWithToolsResult> {
     const mode = params.runtimeConfig?.operationMode || "hybrid";
     if (mode === "openai") {
-      return generateWithOpenAiCompatible(params, OPENAI_CHAT_URL, "openai");
+      const targetUrl = resolveOpenAiCompatibleEndpoint(
+        params.runtimeConfig?.customBaseUrl || process.env.CUSTOM_AI_BASE_URL,
+        OPENAI_CHAT_URL
+      );
+      const effectiveParams: AiGenerateWithToolsParams = {
+        ...params,
+        runtimeConfig: {
+          ...params.runtimeConfig!,
+          apiKey: params.runtimeConfig?.apiKey || process.env.CUSTOM_AI_API_KEY || undefined,
+        },
+      };
+      return generateWithOpenAiCompatible(effectiveParams, targetUrl, "openai");
     }
     if (mode === "openrouter") {
-      return generateWithOpenAiCompatible(params, OPENROUTER_CHAT_URL, "openrouter");
+      const targetUrl = resolveOpenAiCompatibleEndpoint(
+        params.runtimeConfig?.customBaseUrl,
+        OPENROUTER_CHAT_URL
+      );
+      return generateWithOpenAiCompatible(params, targetUrl, "openrouter");
     }
 
     const lang = params.language;
@@ -922,6 +1310,7 @@ export interface AiConnectionTestResult {
 export async function testAiProviderConnection(params: {
   operationMode: AiOperationMode;
   activeModel: string;
+  customBaseUrl?: string | null;
   apiKey?: string | null;
   language: "ar" | "en";
 }): Promise<AiConnectionTestResult> {
@@ -944,7 +1333,9 @@ export async function testAiProviderConnection(params: {
 
   try {
     if (mode === "openai" || mode === "openrouter") {
-      const key = (params.apiKey || "").trim();
+      const key =
+        (params.apiKey || "").trim() ||
+        (mode === "openai" ? process.env.CUSTOM_AI_API_KEY?.trim() || "" : "");
       if (!key) {
         return {
           ok: false,
@@ -955,7 +1346,13 @@ export async function testAiProviderConnection(params: {
           messageEn: "Please enter a valid API key before testing connection.",
         };
       }
-      const url = mode === "openai" ? OPENAI_CHAT_URL : OPENROUTER_CHAT_URL;
+      const url =
+        mode === "openai"
+          ? resolveOpenAiCompatibleEndpoint(
+              params.customBaseUrl || process.env.CUSTOM_AI_BASE_URL,
+              OPENAI_CHAT_URL
+            )
+          : resolveOpenAiCompatibleEndpoint(params.customBaseUrl, OPENROUTER_CHAT_URL);
       const res = await withTimeout(
         fetch(url, {
           method: "POST",

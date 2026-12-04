@@ -579,6 +579,47 @@ export const DEFAULT_BRANDING_CONTENT: BrandingContentSettings = {
   updatedByName: null,
 };
 
+export const DEFAULT_BRANDING_CONTENT_EN: BrandingContentSettings = {
+  welcomeHeadingPrimary: "Welcome to Operations Management",
+  welcomeHeadingAccent: "Wasit Al-Taawon Recruitment",
+  welcomeSubtitle:
+    "An integrated platform to manage the full recruitment lifecycle — from client orders and file analysis to candidate matching, external procedures, SAR finance, and official letterhead reports.",
+  welcomeCtaLabel: "Enter System",
+  welcomeCards: [
+    {
+      id: "card-requests",
+      title: "Orders & Stages",
+      description: "Accurate tracking of quotas and visas with smart direct import from PDF and Excel files.",
+      icon: "clipboard",
+    },
+    {
+      id: "card-candidates",
+      title: "Candidates & Matching",
+      description: "Manage candidate profiles, interviews, and atomic reservations linked directly to client orders.",
+      icon: "users",
+    },
+    {
+      id: "card-procedures",
+      title: "External Procedures",
+      description: "Track medical checks, biometrics, visa stamping, and flight tickets through official handover.",
+      icon: "plane",
+    },
+    {
+      id: "card-reports",
+      title: "Official & Finance Reports",
+      description: "Direct official letterhead report editor alongside vouchers, invoices, and 15% VAT finance.",
+      icon: "fileText",
+    },
+  ],
+  loginTitle: "Sign In to System",
+  loginSubtitle: "Enter your credentials to access the office operations dashboard",
+  loginSecurityNote: "Protected and audited session governed by office RBAC policies",
+  loginButtonLabel: "Secure Sign In",
+  updatedAt: null,
+  updatedByUserId: null,
+  updatedByName: null,
+};
+
 export interface OfficeProfile {
   id: string;
   nameAr: string;
@@ -662,6 +703,7 @@ export const DEFAULT_SUPPORT_SETTINGS: SupportSettings = {
 export interface PublicUser {
   id: string;
   email: string;
+  username?: string | null;
   fullName: string;
   phone: string | null;
   status: UserStatus;
@@ -2091,6 +2133,14 @@ export interface DevPortalState {
   supportOtps: SupportAccessOtpRecord[];
   ownerRecoveryTokens?: DevOwnerRecoveryTokenRecord[];
   vault?: DevVaultSecurityState;
+  devCredentialVault?: Record<
+    string,
+    {
+      encryptedPassword: string;
+      updatedAt: string;
+      updatedBy: string;
+    }
+  >;
 }
 
 // ─── WhatsApp Operations Center — Extended Types ──────────────────────────────
@@ -2523,6 +2573,13 @@ export interface BotLearnedSkill {
   updatedAt: string;
 }
 
+export type BotKnowledgeSourceOrigin =
+  | "SYSTEM_INSTRUCTION"
+  | "CUSTOM_INSTRUCTION"
+  | "INTERNAL_KNOWLEDGE"
+  | "UPLOADED_DOCUMENT"
+  | "EXTERNAL_PROVIDER";
+
 export interface BotKnowledgeSource {
   id: string;
   sourceType: "BUSINESS_RULE" | "WORKFLOW_STAGE" | "TAX_POLICY" | "MUSANED" | "TAUGHT_RULE" | "SKILL";
@@ -2535,6 +2592,9 @@ export interface BotKnowledgeSource {
   ownerName: string;
   validationStatus: "APPROVED" | "CONFLICT" | "OBSOLETE";
   confidence: number;
+  indexingStatus?: "INDEXED" | "PENDING" | "STALE";
+  lastIndexedAt?: string;
+  sourceOrigin?: BotKnowledgeSourceOrigin;
   createdAt: string;
   updatedAt: string;
 }

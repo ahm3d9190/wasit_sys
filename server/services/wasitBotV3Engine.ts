@@ -3,14 +3,16 @@ import type {
   BotEmployeeTask,
   BotInternalActivityLog,
   BotKnowledgeSource,
+  BotKnowledgeSourceOrigin,
   BotLearnedSkill,
   BotSkillStatus,
 } from "../../src/shared/types.ts";
 import { normalizeArabicNlu } from "../../src/shared/arabicNluDictionary.ts";
-import { scrubSensitiveText } from "../ai/securityScrubber.ts";
+import { detectPromptInjection, scrubSensitiveText } from "../ai/securityScrubber.ts";
 import { appendAuditLog, getStore, saveStore } from "../store.ts";
 import { resolveArabicIntent } from "./wasitLocalBrain.ts";
-import { saveBotMemoryNote } from "./wasitBotMemory.ts";
+import { saveBotMemoryNote, saveProceduralMemory } from "./wasitBotMemory.ts";
+import { callConfiguredProviderText, getBotEngineConfigInternal } from "./wasitMultiModelOrchestrator.ts";
 import { emitDomainEvent } from "./wasitEventEngine.ts";
 
 // ---------------------------------------------------------------------------
@@ -213,18 +215,31 @@ export async function processBotLearningQueue(): Promise<number> {
     job.updatedAt = new Date().toISOString();
     try {
       const res = distillConversationOffline(job.threadId);
+      const threadMsgs = (store.aiMessages || []).filter((m) => m.threadId === job.threadId);
+      const lastUser = [...threadMsgs].reverse().find((m) => m.role === "USER");
+      const lastAsst = [...threadMsgs].reverse().find((m) => m.role === "ASSISTANT");
+      let teacherLearned = 0;
+      if (lastUser && lastAsst && lastAsst.responseMode === "cloud") {
+        const teacherRes = await distillKnowledgeWithAiTeacher({
+          userText: lastUser.content,
+          assistantText: lastAsst.content,
+          threadId: job.threadId,
+          actorUserId: job.userId,
+        });
+        teacherLearned = teacherRes.skillsAdded + teacherRes.synonymsAdded + teacherRes.proceduresAdded;
+      }
       job.status = "COMPLETED";
       job.updatedAt = new Date().toISOString();
       processed += 1;
       recordBotInternalLog({
         eventCategory: "LEARNING_JOB",
         actorUserId: "system-learning-worker",
-        actorName: "عامل التعلّم المحلي",
+        actorName: "عامل التعلّم الذاتي الهجين",
         relatedUserId: job.userId,
         conversationId: job.threadId,
         skillId: res.skillId,
         status: "SUCCESS",
-        summaryAr: `اكتمال تحليل المحادثة محلياً (استخراج ${res.extractedCount} عناصر معرفة)`,
+        summaryAr: `اكتمال تحليل المحادثة (محلي: ${res.extractedCount}، تقطير من النموذج: ${teacherLearned})`,
       });
     } catch (err) {
       job.retryCount += 1;
@@ -396,7 +411,29 @@ export function updateBotSkillState(params: {
 // ---------------------------------------------------------------------------
 // 4. Institutional Knowledge Base (`bot_knowledge_sources`)
 // ---------------------------------------------------------------------------
-export function syncInstitutionalKnowledgeBase(actorName = "نظام الفهرسة"): BotKnowledgeSource[] {
+function normalizeKnowledgeSource(k: BotKnowledgeSource): BotKnowledgeSource {
+  const inferredOrigin: BotKnowledgeSourceOrigin =
+    k.sourceOrigin ||
+    (k.sourceId.startsWith("core:")
+      ? "SYSTEM_INSTRUCTION"
+      : k.sourceType === "TAUGHT_RULE"
+        ? "CUSTOM_INSTRUCTION"
+        : "INTERNAL_KNOWLEDGE");
+  const inferredIndexing: "INDEXED" | "PENDING" | "STALE" =
+    k.indexingStatus || (k.validationStatus === "APPROVED" ? "INDEXED" : "STALE");
+  return {
+    ...k,
+    sourceOrigin: inferredOrigin,
+    indexingStatus: inferredIndexing,
+    lastIndexedAt: k.lastIndexedAt || k.updatedAt,
+  };
+}
+
+export function syncInstitutionalKnowledgeBase(
+  actorName = "نظام الفهرسة",
+  actorUserId = "system-knowledge",
+  ipAddress = "127.0.0.1"
+): BotKnowledgeSource[] {
   const store = getStore();
   if (!Array.isArray(store.botKnowledgeSources)) store.botKnowledgeSources = [];
   const now = new Date().toISOString();
@@ -413,6 +450,9 @@ export function syncInstitutionalKnowledgeBase(actorName = "نظام الفهر�
       ownerName: actorName,
       validationStatus: "APPROVED",
       confidence: 1,
+      indexingStatus: "INDEXED",
+      lastIndexedAt: now,
+      sourceOrigin: "SYSTEM_INSTRUCTION",
     },
     {
       sourceType: "BUSINESS_RULE",
@@ -425,6 +465,9 @@ export function syncInstitutionalKnowledgeBase(actorName = "نظام الفهر�
       ownerName: actorName,
       validationStatus: "APPROVED",
       confidence: 1,
+      indexingStatus: "INDEXED",
+      lastIndexedAt: now,
+      sourceOrigin: "SYSTEM_INSTRUCTION",
     },
     {
       sourceType: "MUSANED",
@@ -437,6 +480,9 @@ export function syncInstitutionalKnowledgeBase(actorName = "نظام الفهر�
       ownerName: actorName,
       validationStatus: "APPROVED",
       confidence: 1,
+      indexingStatus: "INDEXED",
+      lastIndexedAt: now,
+      sourceOrigin: "SYSTEM_INSTRUCTION",
     },
   ];
 
@@ -449,37 +495,256 @@ export function syncInstitutionalKnowledgeBase(actorName = "نظام الفهر�
         createdAt: now,
         updatedAt: now,
       });
-    } else if (existing.contentAr !== rule.contentAr) {
-      existing.contentAr = rule.contentAr;
-      existing.version += 1;
-      existing.updatedAt = now;
+    } else {
+      if (existing.contentAr !== rule.contentAr) {
+        existing.contentAr = rule.contentAr;
+        existing.version += 1;
+        existing.updatedAt = now;
+      }
+      existing.indexingStatus = "INDEXED";
+      existing.lastIndexedAt = now;
+      existing.sourceOrigin = existing.sourceOrigin || "SYSTEM_INSTRUCTION";
+    }
+  }
+
+  for (const entry of store.botKnowledgeSources) {
+    entry.indexingStatus = entry.validationStatus === "APPROVED" ? "INDEXED" : "STALE";
+    entry.lastIndexedAt = now;
+    if (!entry.sourceOrigin) {
+      entry.sourceOrigin = normalizeKnowledgeSource(entry).sourceOrigin;
     }
   }
 
   saveStore();
   recordBotInternalLog({
     eventCategory: "KNOWLEDGE_SYNC",
-    actorUserId: "system-knowledge",
+    actorUserId,
     actorName,
     status: "SUCCESS",
-    summaryAr: `مزامنة قاعدة المعرفة المؤسسية (${store.botKnowledgeSources.length} مصادر معتمدة)`,
+    summaryAr: `مزامنة وفهرسة قاعدة المعرفة المؤسسية (${store.botKnowledgeSources.length} مصادر معتمدة)`,
   });
-  return store.botKnowledgeSources;
+  appendAuditLog({
+    actorUserId,
+    action: "BOT_KNOWLEDGE_SYNCED",
+    entityName: "BotKnowledgeSource",
+    entityId: "institutional-kb",
+    ipAddress,
+    newValues: {
+      totalSources: store.botKnowledgeSources.length,
+      syncedAt: now,
+    },
+  });
+  return store.botKnowledgeSources.map(normalizeKnowledgeSource);
 }
 
-export function searchInstitutionalKnowledge(query: string, limit = 10): BotKnowledgeSource[] {
+export function listInstitutionalKnowledgeSources(opts?: {
+  query?: string;
+  domain?: string;
+  sourceType?: string;
+  sourceOrigin?: string;
+  validationStatus?: string;
+  limit?: number;
+}): BotKnowledgeSource[] {
   const store = getStore();
   if (!store.botKnowledgeSources || store.botKnowledgeSources.length === 0) {
     syncInstitutionalKnowledgeBase("التهيئة التلقائية");
   }
-  const qNorm = normalizeArabicNlu(query);
+  const qNorm = normalizeArabicNlu(opts?.query || "");
+  const limit = opts?.limit ?? 100;
   return (store.botKnowledgeSources || [])
+    .map(normalizeKnowledgeSource)
     .filter((k) => {
-      if (k.validationStatus !== "APPROVED") return false;
+      if (opts?.domain && opts.domain !== "ALL" && k.domain !== opts.domain) return false;
+      if (opts?.sourceType && opts.sourceType !== "ALL" && k.sourceType !== opts.sourceType) return false;
+      if (opts?.sourceOrigin && opts.sourceOrigin !== "ALL" && k.sourceOrigin !== opts.sourceOrigin) return false;
+      if (opts?.validationStatus && opts.validationStatus !== "ALL" && k.validationStatus !== opts.validationStatus) {
+        return false;
+      }
       if (!qNorm) return true;
-      return normalizeArabicNlu(`${k.titleAr} ${k.contentAr} ${k.domain}`).includes(qNorm);
+      return normalizeArabicNlu(`${k.titleAr} ${k.contentAr} ${k.domain} ${k.sourceType} ${k.ownerName}`).includes(qNorm);
     })
     .slice(0, limit);
+}
+
+export function searchInstitutionalKnowledge(query: string, limit = 10): BotKnowledgeSource[] {
+  return listInstitutionalKnowledgeSources({
+    query,
+    validationStatus: "APPROVED",
+    limit,
+  });
+}
+
+export function createInstitutionalKnowledgeSource(
+  input: {
+    sourceType: BotKnowledgeSource["sourceType"];
+    domain: string;
+    titleAr: string;
+    contentAr: string;
+    scope?: BotKnowledgeSource["scope"];
+    validationStatus?: BotKnowledgeSource["validationStatus"];
+    sourceOrigin?: BotKnowledgeSourceOrigin;
+    confidence?: number;
+  },
+  actor: { userId: string; userName: string; ipAddress: string }
+): BotKnowledgeSource {
+  const store = getStore();
+  if (!Array.isArray(store.botKnowledgeSources)) store.botKnowledgeSources = [];
+  const now = new Date().toISOString();
+  const validationStatus = input.validationStatus || "APPROVED";
+  const created: BotKnowledgeSource = {
+    id: crypto.randomUUID(),
+    sourceType: input.sourceType,
+    sourceId: `custom:${crypto.randomUUID().slice(0, 8)}`,
+    domain: input.domain.trim(),
+    titleAr: input.titleAr.trim(),
+    contentAr: input.contentAr.trim(),
+    version: 1,
+    scope: input.scope || "INSTITUTION",
+    ownerName: actor.userName,
+    validationStatus,
+    confidence: typeof input.confidence === "number" ? input.confidence : 1,
+    indexingStatus: validationStatus === "APPROVED" ? "INDEXED" : "PENDING",
+    lastIndexedAt: now,
+    sourceOrigin: input.sourceOrigin || "INTERNAL_KNOWLEDGE",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  store.botKnowledgeSources.unshift(created);
+  saveStore();
+
+  recordBotInternalLog({
+    eventCategory: "KNOWLEDGE_SYNC",
+    actorUserId: actor.userId,
+    actorName: actor.userName,
+    entityRef: created.id,
+    status: "SUCCESS",
+    summaryAr: `إضافة مصدر معرفي مؤسسي: ${created.titleAr}`,
+  });
+  appendAuditLog({
+    actorUserId: actor.userId,
+    action: "BOT_KNOWLEDGE_CREATED",
+    entityName: "BotKnowledgeSource",
+    entityId: created.id,
+    ipAddress: actor.ipAddress,
+    newValues: {
+      titleAr: created.titleAr,
+      domain: created.domain,
+      sourceType: created.sourceType,
+      sourceOrigin: created.sourceOrigin,
+      validationStatus: created.validationStatus,
+    },
+  });
+
+  return normalizeKnowledgeSource(created);
+}
+
+export function updateInstitutionalKnowledgeSource(
+  id: string,
+  patch: Partial<{
+    sourceType: BotKnowledgeSource["sourceType"];
+    domain: string;
+    titleAr: string;
+    contentAr: string;
+    scope: BotKnowledgeSource["scope"];
+    validationStatus: BotKnowledgeSource["validationStatus"];
+    sourceOrigin: BotKnowledgeSourceOrigin;
+  }>,
+  actor: { userId: string; userName: string; ipAddress: string }
+): BotKnowledgeSource | null {
+  const store = getStore();
+  if (!Array.isArray(store.botKnowledgeSources)) return null;
+  const existing = store.botKnowledgeSources.find((k) => k.id === id);
+  if (!existing) return null;
+
+  const oldValues = {
+    titleAr: existing.titleAr,
+    domain: existing.domain,
+    validationStatus: existing.validationStatus,
+    version: existing.version,
+  };
+  const now = new Date().toISOString();
+
+  if (patch.sourceType) existing.sourceType = patch.sourceType;
+  if (patch.domain) existing.domain = patch.domain.trim();
+  if (patch.titleAr) existing.titleAr = patch.titleAr.trim();
+  if (patch.contentAr) existing.contentAr = patch.contentAr.trim();
+  if (patch.scope) existing.scope = patch.scope;
+  if (patch.validationStatus) existing.validationStatus = patch.validationStatus;
+  if (patch.sourceOrigin) existing.sourceOrigin = patch.sourceOrigin;
+
+  existing.version += 1;
+  existing.updatedAt = now;
+  existing.lastIndexedAt = now;
+  existing.indexingStatus = existing.validationStatus === "APPROVED" ? "INDEXED" : "STALE";
+
+  saveStore();
+
+  recordBotInternalLog({
+    eventCategory: "KNOWLEDGE_SYNC",
+    actorUserId: actor.userId,
+    actorName: actor.userName,
+    entityRef: existing.id,
+    status: "SUCCESS",
+    summaryAr: `تحديث مصدر معرفي مؤسسي: ${existing.titleAr} (v${existing.version})`,
+  });
+  appendAuditLog({
+    actorUserId: actor.userId,
+    action: "BOT_KNOWLEDGE_UPDATED",
+    entityName: "BotKnowledgeSource",
+    entityId: existing.id,
+    ipAddress: actor.ipAddress,
+    oldValues,
+    newValues: {
+      titleAr: existing.titleAr,
+      domain: existing.domain,
+      validationStatus: existing.validationStatus,
+      version: existing.version,
+    },
+  });
+
+  return normalizeKnowledgeSource(existing);
+}
+
+export function deleteInstitutionalKnowledgeSource(
+  id: string,
+  actor: { userId: string; userName: string; ipAddress: string }
+): { deleted: boolean; blockedReason?: string } {
+  const store = getStore();
+  if (!Array.isArray(store.botKnowledgeSources)) return { deleted: false };
+  const idx = store.botKnowledgeSources.findIndex((k) => k.id === id);
+  if (idx === -1) return { deleted: false };
+
+  const target = store.botKnowledgeSources[idx];
+  if (target.sourceId.startsWith("core:")) {
+    return { deleted: false, blockedReason: "CORE_RULE_PROTECTED" };
+  }
+
+  const [removed] = store.botKnowledgeSources.splice(idx, 1);
+  saveStore();
+
+  recordBotInternalLog({
+    eventCategory: "KNOWLEDGE_SYNC",
+    actorUserId: actor.userId,
+    actorName: actor.userName,
+    entityRef: removed.id,
+    status: "SUCCESS",
+    summaryAr: `حذف مصدر معرفي مؤسسي: ${removed.titleAr}`,
+  });
+  appendAuditLog({
+    actorUserId: actor.userId,
+    action: "BOT_KNOWLEDGE_DELETED",
+    entityName: "BotKnowledgeSource",
+    entityId: removed.id,
+    ipAddress: actor.ipAddress,
+    oldValues: {
+      titleAr: removed.titleAr,
+      domain: removed.domain,
+      sourceType: removed.sourceType,
+    },
+  });
+
+  return { deleted: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -793,5 +1058,263 @@ export function getBotFloatingPresence(userId: string) {
       targetSection: n.linkedSection || null,
       targetEntityId: null,
     })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 7. Autonomous AI-Teacher -> Local-Student Self-Distillation
+// ---------------------------------------------------------------------------
+
+interface TeacherDistillationPayload {
+  skills?: Array<{
+    rawText: string;
+    intent?: string;
+    domain?: string;
+    toolSequence?: string[];
+    requiredPermissions?: string[];
+    riskLevel?: 0 | 1 | 2;
+  }>;
+  synonyms?: Array<{
+    originalPhrase: string;
+    intendedMeaning: string;
+    domain?: string;
+  }>;
+  procedures?: Array<{
+    titleAr: string;
+    domain?: string;
+    steps: string[];
+  }>;
+}
+
+function extractFirstJsonObject(text: string): TeacherDistillationPayload | null {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  try {
+    return JSON.parse(text.slice(start, end + 1)) as TeacherDistillationPayload;
+  } catch {
+    return null;
+  }
+}
+
+export async function distillKnowledgeWithAiTeacher(params: {
+  userText: string;
+  assistantText?: string;
+  threadId?: string;
+  actorUserId?: string;
+}): Promise<{
+  ok: boolean;
+  skillsAdded: number;
+  synonymsAdded: number;
+  proceduresAdded: number;
+  providerUsed: string | null;
+  reason?: string;
+}> {
+  const store = getStore();
+  if (store.office?.settings?.systemFrozen || store.botMaintenanceMode) {
+    return { ok: false, skillsAdded: 0, synonymsAdded: 0, proceduresAdded: 0, providerUsed: null, reason: "SYSTEM_FROZEN_OR_MAINTENANCE" };
+  }
+  if (store.aiSettings?.operationMode === "local_only") {
+    return { ok: false, skillsAdded: 0, synonymsAdded: 0, proceduresAdded: 0, providerUsed: null, reason: "LOCAL_ONLY_MODE" };
+  }
+
+  const cfg = getBotEngineConfigInternal();
+  const opMode = store.aiSettings?.operationMode;
+  const provider =
+    opMode === "openai"
+      ? "openai"
+      : opMode === "openrouter"
+      ? "openrouter"
+      : opMode === "gemini"
+      ? "gemini"
+      : cfg.primaryProvider || "openai";
+  const model = store.aiSettings?.activeModel || cfg.providers[provider]?.model || "glm-5.3-flash";
+  const safeUserText = scrubSensitiveText(params.userText, { maskPhones: true }).slice(0, 600);
+  const safeAsstText = scrubSensitiveText(params.assistantText || "", { maskPhones: true }).slice(0, 800);
+
+  if (detectPromptInjection(safeUserText, "CHAT").detected) {
+    return { ok: false, skillsAdded: 0, synonymsAdded: 0, proceduresAdded: 0, providerUsed: null, reason: "PROMPT_INJECTION_BLOCKED" };
+  }
+
+  const systemInstruction =
+    "You are the WASIT ERP Teacher Model. Distill reusable offline knowledge so the local rule-based ERP bot can operate without internet. " +
+    "Return ONLY valid JSON with keys: skills (array of {rawText, intent, domain, toolSequence, requiredPermissions, riskLevel}), " +
+    "synonyms (array of {originalPhrase, intendedMeaning, domain}), and procedures (array of {titleAr, domain, steps}). " +
+    "Valid tools: query_system_data, search_requests, list_overdue_invoices, list_procedures_status, list_interviews, get_employee_discipline_scores. " +
+    "Never include PII, passwords, or unsafe commands.";
+
+  const prompt = `سؤال المستخدم:\n${safeUserText}\n\nإجابة المساعد:\n${safeAsstText}\n\nاستخرج مهارات محلية ومرادفات لهجة سعودية وإجراءات عمل بصيغة JSON فقط.`;
+
+  try {
+    const out = await callConfiguredProviderText({
+      provider,
+      model,
+      systemInstruction,
+      prompt,
+      timeoutMs: 45_000,
+    });
+    const parsed = extractFirstJsonObject(out.text);
+    if (!parsed) {
+      return { ok: false, skillsAdded: 0, synonymsAdded: 0, proceduresAdded: 0, providerUsed: out.provider, reason: "INVALID_JSON" };
+    }
+
+    let skillsAdded = 0;
+    let synonymsAdded = 0;
+    let proceduresAdded = 0;
+    const ownerId = params.actorUserId || store.office.ownerId || "system-teacher";
+
+    for (const sk of (parsed.skills || []).slice(0, 3)) {
+      if (!sk?.rawText || !Array.isArray(sk.toolSequence) || sk.toolSequence.length === 0) continue;
+      if (detectPromptInjection(sk.rawText, "MEMORY").detected) continue;
+      const created = distillExternalExecutionToOfflineSkill({
+        rawText: sk.rawText,
+        intent: sk.intent || "QUERY",
+        domain: sk.domain || "general",
+        toolSequence: sk.toolSequence.slice(0, 3),
+        requiredPermissions: Array.isArray(sk.requiredPermissions) ? sk.requiredPermissions : [],
+        riskLevel: sk.riskLevel === 1 || sk.riskLevel === 2 ? sk.riskLevel : 0,
+        sourceProvider: `ai_teacher:${out.model}`,
+      });
+      if (created) skillsAdded += 1;
+    }
+
+    if (!Array.isArray(store.botLearnedSynonyms)) store.botLearnedSynonyms = [];
+    for (const syn of (parsed.synonyms || []).slice(0, 5)) {
+      if (!syn?.originalPhrase || !syn?.intendedMeaning) continue;
+      if (detectPromptInjection(syn.originalPhrase, "MEMORY").detected) continue;
+      const normOrig = normalizeArabicNlu(scrubSensitiveText(syn.originalPhrase, { maskPhones: true }));
+      const cleanMeaning = scrubSensitiveText(syn.intendedMeaning, { maskPhones: true }).trim();
+      if (!normOrig || !cleanMeaning) continue;
+      const exists = store.botLearnedSynonyms.some((x) => normalizeArabicNlu(x.originalPhrase) === normOrig);
+      if (!exists) {
+        const allowedDomains = new Set(["candidates", "finance", "general", "interviews", "office", "procedures", "requests"]);
+        const safeDomain = (syn.domain && allowedDomains.has(syn.domain) ? syn.domain : "general") as
+          | "candidates"
+          | "finance"
+          | "general"
+          | "interviews"
+          | "office"
+          | "procedures"
+          | "requests";
+        const nowIso = new Date().toISOString();
+        store.botLearnedSynonyms.unshift({
+          id: `syn_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
+          originalPhrase: syn.originalPhrase.trim(),
+          normalizedPhrase: normOrig,
+          intendedMeaning: cleanMeaning,
+          domain: safeDomain,
+          source: "SYSTEM",
+          confidence: 0.9,
+          status: "APPROVED",
+          createdByUserId: ownerId,
+          createdByName: `المعلم الذكي (${out.model})`,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        synonymsAdded += 1;
+      }
+    }
+
+    for (const proc of (parsed.procedures || []).slice(0, 2)) {
+      if (!proc?.titleAr || !Array.isArray(proc.steps) || proc.steps.length === 0) continue;
+      if (detectPromptInjection(proc.titleAr, "MEMORY").detected) continue;
+      saveProceduralMemory({
+        procedureKey: `teacher:${normalizeArabicNlu(proc.titleAr).slice(0, 40)}`,
+        domain: proc.domain || "general",
+        titleAr: proc.titleAr,
+        steps: proc.steps.slice(0, 6).map((s, idx) => ({
+          stepOrder: idx + 1,
+          toolName: "query_system_data",
+          descriptionAr: String(s),
+        })),
+        verified: true,
+        createdByUserId: ownerId,
+      });
+      proceduresAdded += 1;
+    }
+
+    if (skillsAdded + synonymsAdded + proceduresAdded > 0) {
+      saveStore();
+    }
+
+    return {
+      ok: true,
+      skillsAdded,
+      synonymsAdded,
+      proceduresAdded,
+      providerUsed: `${out.provider}:${out.model}`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      skillsAdded: 0,
+      synonymsAdded: 0,
+      proceduresAdded: 0,
+      providerUsed: null,
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function runAutonomousTeacherDistillation(opts?: {
+  actorUserId?: string;
+  focusDomains?: string[];
+}): Promise<{
+  ok: boolean;
+  skillsAdded: number;
+  synonymsAdded: number;
+  proceduresAdded: number;
+  providerUsed: string | null;
+  reason?: string;
+}> {
+  const domains = (opts?.focusDomains && opts.focusDomains.length > 0)
+    ? opts.focusDomains
+    : ["recruitment", "candidates", "procedures", "finance", "whatsapp"];
+
+  const promptTopic =
+    `قم بتوليد حزمة تدريب ذاتية لمساعد وسيط ERP باللهجة السعودية والفصحى في المجالات التالية: ${domains.join(", ")}. ` +
+    `ركّز على أسئلة الموظفين الشائعة (الشغالات، الكفلاء، مساند، الفواتير المتأخرة، ضريبة 15%، سندات القبض، الإجراءات المتأخرة، رسائل واتساب).`;
+
+  const res = await distillKnowledgeWithAiTeacher({
+    userText: promptTopic,
+    assistantText: "توليد مهارات محلية ومرادفات وإجراءات عمل قياسية لتمكين البوت من العمل بدون إنترنت.",
+    actorUserId: opts?.actorUserId,
+  });
+
+  recordBotInternalLog({
+    eventCategory: "LEARNING_JOB",
+    actorUserId: opts?.actorUserId || "system-teacher-distiller",
+    actorName: "مقطّر التدريب الذاتي المستقل",
+    status: res.ok ? "SUCCESS" : "FAILED",
+    summaryAr: res.ok
+      ? `تدريب ذاتي من النموذج (${res.providerUsed}): +${res.skillsAdded} مهارات، +${res.synonymsAdded} مرادفات، +${res.proceduresAdded} إجراءات`
+      : `تعذر التدريب الذاتي من النموذج الخارجي (${res.reason || "غير متاح"}) — يعتمد النظام على المعرفة المحلية الحالية`,
+  });
+
+  return res;
+}
+
+/**
+ * Skill Regression Gate: Validates all learned skills in store.botLearnedSkills
+ * against registered tool names in WASIT_BOT_TOOL_CATALOG.
+ */
+export function validateLearnedSkillsCompatibility(validToolNames: Set<string>): {
+  totalSkills: number;
+  validSkillsCount: number;
+  staleSkillsCount: number;
+  staleSkillIds: string[];
+} {
+  const store = getStore();
+  const skills = store.botLearnedSkills || [];
+  const staleSkillIds: string[] = [];
+  for (const sk of skills) {
+    const allValid = (sk.toolSequence || []).every((t) => validToolNames.has(t));
+    if (!allValid) staleSkillIds.push(sk.id);
+  }
+  return {
+    totalSkills: skills.length,
+    validSkillsCount: skills.length - staleSkillIds.length,
+    staleSkillsCount: staleSkillIds.length,
+    staleSkillIds,
   };
 }

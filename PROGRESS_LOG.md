@@ -134,3 +134,16 @@ pm run build (0), erify-phase13.ts (9/9), and erify-whatsapp-ops.ts (14/14).
 - Implemented conversation archival & async learning queue, cross-model skill distillation/versioning/rollback, institutional knowledge base, internal bot activity ledger, employee task lifecycle/escalation, and authorized conversation audit in wasitBotV3Engine.ts + wasitLivingSupervisor.ts.
 - Upgraded AiAssistantDrawer.tsx (unified assistant, unlimited management quota, live embedded WhatsApp via BotEmbeddedWhatsAppPanel.tsx, tasks view, official report handoff via PendingOfficialReportDraft), BotControlCenterPanel.tsx (V3 tabs), and BotFloatingLivingWidget.tsx + useBotLivingPresence.ts in App.tsx.
 - Verified exit 0 across npm run lint, npm run build (2.57s), verify-living-bot.ts (14/14), verify-phase13.ts (10/10), verify-whatsapp-ops.ts (14/14), and graphify update . (2598 nodes, 12874 edges).
+
+## 2026-12-03 — Phase 10 Completed & Verified
+- Added full PostgreSQL persistence layer (server/db/*) with 77-table DDL parity, schema_migrations, fail-closed startup when DATABASE_URL is configured, and GET /api/system/storage-health.
+- Created scripts/reset-production-clean.ts with read-only --dry-run, SHA-256 backup-first cleanup, conservative test-data classification, OWNER/RBAC preservation, and OBSERVE_ONLY seeding.
+- Hardened all 7 security domains and produced SECURITY_AUDIT_REPORT.md and PRODUCTION_DEPLOYMENT_GUIDE.md.
+- Integrated custom OpenAI-compatible customBaseUrl + glm-5.3-flash (Space-Z /v1 endpoint in .env.local) and UI input in AiSettingsModal.tsx.
+- Verified with scripts/verify-phase10-production.ts (16/16 PASS) and full Phase 10 quality gates.
+
+## [2026-12-04] WASIT ERP - Manager Login Fix, Full Arabic/Symbols/Digits Auth, Dev Accounts Manager & Developer AI Assistant
+- Multi-identifier login + boot-time manager integrity repair + devCredentialVault.
+- DevAccountsPanel.tsx & /api/dev/accounts* live accounts manager.
+- wasitDeveloperBotTools.ts + DEVELOPER_GOD_MODE + DevAiAssistantPanel.tsx.
+- All verification suites passed (exit 0).

@@ -16,10 +16,12 @@ export function WelcomeView({
   onEnterSystem: () => void;
 }) {
   const { lang, isRtl, toggleLang, t } = useI18n();
-  const branding = resolveBrandingContent(office);
+  const branding = resolveBrandingContent(office, lang);
 
   const officeTitle =
-    branding.welcomeHeadingAccent || office?.nameAr || office?.nameEn || "وسيط التعاون للاستقدام";
+    lang === "en"
+      ? office?.nameEn || branding.welcomeHeadingAccent || "Wasit Al-Taawon Recruitment"
+      : branding.welcomeHeadingAccent || office?.nameAr || office?.nameEn || "وسيط التعاون للاستقدام";
 
   return (
     <div className="min-h-screen bg-[#0F2033] text-white overflow-y-auto overflow-x-clip py-6 sm:py-8 px-4 flex flex-col justify-between relative">

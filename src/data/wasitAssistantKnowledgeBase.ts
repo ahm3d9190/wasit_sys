@@ -390,16 +390,37 @@ export function evaluateIntentFirewall(
   const norm = normalizeAssistantText(rawMessage);
   if (!norm) return { allowed: true };
 
-  // Office Owner holds full agency operational access
-  if (env.isOfficeOwner) {
+  // Office Owner and General Manager hold full operational access on the AI Assistant
+  const isGeneralManager = envelopeHasAnyPerm(env, ["recycle:purge", "office:manage"]);
+  if (env.isOfficeOwner || isGeneralManager) {
     return { allowed: true };
   }
 
-  // 1. Check destructive delete / purge intent when user lacks purge/manage permissions
-  for (const trig of RESTRICTED_ACTION_TRIGGERS) {
+  // 1. Check destructive permanent purge / drop intent when user lacks purge/manage permissions
+  const hardPurgeTriggers = ["حذف نهائي", "drop table", "purge all"];
+  for (const trig of hardPurgeTriggers) {
     if (norm.includes(normalizeAssistantText(trig))) {
       const canPurge = envelopeHasAnyPerm(env, ["recycle:purge", "office:manage"]);
       if (!canPurge) {
+        return {
+          allowed: false,
+          deniedModule: "destructive_action",
+          refusalMessage: lang === "ar" ? STRICT_REFUSAL_AR : STRICT_REFUSAL_EN,
+        };
+      }
+    }
+  }
+  for (const trig of RESTRICTED_ACTION_TRIGGERS) {
+    if (hardPurgeTriggers.includes(trig)) continue;
+    if (norm.includes(normalizeAssistantText(trig))) {
+      const canMutate = envelopeHasAnyPerm(env, [
+        "recycle:purge",
+        "office:manage",
+        "customers:manage",
+        "candidates:manage",
+        "requests:manage",
+      ]);
+      if (!canMutate) {
         return {
           allowed: false,
           deniedModule: "destructive_action",

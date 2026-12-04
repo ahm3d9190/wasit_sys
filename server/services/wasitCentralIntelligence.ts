@@ -1355,3 +1355,96 @@ export function getExecutiveIntelligenceOverview(actor: EventActorContext): {
 
   return { awareness, incidents };
 }
+
+// ---------------------------------------------------------------------------
+// Phase 9: Logical Task Role Multi-Step Orchestration (Zero Privilege Escalation)
+// ---------------------------------------------------------------------------
+
+export type LogicalAgentRole =
+  | "RECRUITMENT_ANALYST"
+  | "EMPLOYEE_OPS_ANALYST"
+  | "FINANCE_MONITOR"
+  | "CUSTOMER_FOLLOWUP"
+  | "WHATSAPP_OPS"
+  | "SYSTEM_RELIABILITY"
+  | "REPORTING_ANALYST";
+
+export async function orchestrateLogicalAgentTask(params: {
+  role: LogicalAgentRole;
+  titleAr: string;
+  correlationId?: string;
+  actor: AiAuthActor;
+  steps: Array<{
+    stepKey: string;
+    labelAr: string;
+    toolName: string;
+    args: Record<string, unknown>;
+  }>;
+}): Promise<{
+  ok: boolean;
+  role: LogicalAgentRole;
+  correlationId: string;
+  completedSteps: number;
+  failedStep: string | null;
+  outputs: Array<{ stepKey: string; ok: boolean; result: unknown }>;
+}> {
+  const store = getStore();
+  const correlationId = params.correlationId || `orch-${crypto.randomUUID().slice(0, 10)}`;
+  if (store.office?.settings?.systemFrozen) {
+    throw new Error("النظام في حالة تجميد حالياً — يمنع تنفيذ المهام المنسقة");
+  }
+
+  const outputs: Array<{ stepKey: string; ok: boolean; result: unknown }> = [];
+  let completedSteps = 0;
+  let failedStep: string | null = null;
+
+  for (const step of params.steps) {
+    try {
+      const out = await Promise.race([
+        executeGovernedBotTool(step.toolName, step.args, {
+          actor: params.actor,
+          threadId: `orch-${params.role}-${correlationId}`,
+          messageId: `step-${step.stepKey}`,
+          language: "ar",
+          richCards: [],
+          proposals: [],
+          traces: [],
+          channel: "API",
+          originalRequest: `[${params.role}] ${params.titleAr}`,
+          idempotencyKey: `${correlationId}:${step.stepKey}`,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`Step timeout (${step.stepKey})`)), 20_000)
+        ),
+      ]);
+      const stepFailed =
+        out &&
+        typeof out === "object" &&
+        ((out as { ok?: unknown }).ok === false || (out as { allowed?: unknown }).allowed === false);
+      if (stepFailed) {
+        failedStep = step.stepKey;
+        outputs.push({ stepKey: step.stepKey, ok: false, result: out });
+        break;
+      }
+      outputs.push({ stepKey: step.stepKey, ok: true, result: out });
+      completedSteps += 1;
+    } catch (err) {
+      failedStep = step.stepKey;
+      outputs.push({
+        stepKey: step.stepKey,
+        ok: false,
+        result: { ok: false, error: err instanceof Error ? err.message : String(err) },
+      });
+      break;
+    }
+  }
+
+  return {
+    ok: failedStep === null,
+    role: params.role,
+    correlationId,
+    completedSteps,
+    failedStep,
+    outputs,
+  };
+}

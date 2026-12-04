@@ -2,7 +2,7 @@ import express from "express";
 import crypto from "crypto";
 import { z } from "zod";
 import { getStore, saveStore } from "../store.ts";
-import { AuthorizationError, NotFoundError, ValidationError } from "../security.ts";
+import { AuthorizationError, NotFoundError, resolveSafeMimeType, ValidationError } from "../security.ts";
 import { assertPerm, requireAuth, type AuthContext } from "../middleware/auth.ts";
 import {
   connectWhatsAppAccount,
@@ -206,6 +206,12 @@ export function registerWhatsAppRoutes(router: express.Router): void {
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
         throw new ValidationError("بيانات رسالة واتساب غير صالحة");
+      }
+      if (parsed.data.attachment) {
+        const safeMime = resolveSafeMimeType(parsed.data.attachment.fileName);
+        if (!safeMime) {
+          throw new ValidationError("نوع المرفق غير مسموح به أمنياً");
+        }
       }
       const result = await sendWhatsAppMessage({
         ...parsed.data,

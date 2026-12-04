@@ -541,3 +541,69 @@ export async function executeRegisteredSkill(params: {
     return { ok: false, skillId: skill.id, version: skill.version, blockedReason: msg, outputs };
   }
 }
+
+// ---------------------------------------------------------------------------
+// Phase 9: 9-Stage Governed Skill Lifecycle
+// ---------------------------------------------------------------------------
+
+export type SkillLifecycleStage =
+  | "DISCOVERED"
+  | "PROPOSED"
+  | "IMPLEMENTED"
+  | "TESTED"
+  | "SECURITY_REVIEW"
+  | "APPROVED"
+  | "ACTIVE"
+  | "MONITORED"
+  | "DEPRECATED";
+
+const STAGE_ORDER: SkillLifecycleStage[] = [
+  "DISCOVERED",
+  "PROPOSED",
+  "IMPLEMENTED",
+  "TESTED",
+  "SECURITY_REVIEW",
+  "APPROVED",
+  "ACTIVE",
+  "MONITORED",
+  "DEPRECATED",
+];
+
+export function advanceSkillLifecycleStage(params: {
+  skillId: string;
+  targetStage: SkillLifecycleStage;
+  actor: AiAuthActor;
+}): { ok: boolean; stage?: SkillLifecycleStage; reason?: string } {
+  const skill = getRegisteredSkill(params.skillId);
+  if (!skill) return { ok: false, reason: "SKILL_NOT_FOUND" };
+
+  if (
+    (params.targetStage === "APPROVED" || params.targetStage === "ACTIVE" || params.targetStage === "MONITORED") &&
+    !params.actor.isOwner
+  ) {
+    return { ok: false, reason: "OWNER_APPROVAL_REQUIRED" };
+  }
+
+  if (
+    (params.targetStage === "ACTIVE" || params.targetStage === "MONITORED") &&
+    skill.testSuiteStatus !== "PASSING"
+  ) {
+    return { ok: false, reason: `CANNOT_ACTIVATE_UNTESTED_SKILL:${skill.testSuiteStatus}` };
+  }
+
+  const targetIdx = STAGE_ORDER.indexOf(params.targetStage);
+  if (targetIdx === -1) return { ok: false, reason: "INVALID_STAGE" };
+
+  (skill as unknown as Record<string, unknown>).lifecycleStage = params.targetStage;
+  (skill as unknown as Record<string, unknown>).lifecycleUpdatedAt = new Date().toISOString();
+  (skill as unknown as Record<string, unknown>).lifecycleUpdatedBy = params.actor.userId;
+
+  if (params.targetStage === "APPROVED" || params.targetStage === "ACTIVE") {
+    approveSkillForProduction(skill.id, params.actor);
+    setSkillEnabled(skill.id, true, params.actor);
+  } else if (params.targetStage === "DEPRECATED") {
+    setSkillEnabled(skill.id, false, params.actor);
+  }
+
+  return { ok: true, stage: params.targetStage };
+}

@@ -13,7 +13,7 @@ import {
   runWatchdogSweep,
   setWatchdogManagedBySupervisor,
 } from "./watchdogService.ts";
-import { escalateOverdueBotTasks, processBotLearningQueue } from "./wasitBotV3Engine.ts";
+import { escalateOverdueBotTasks, processBotLearningQueue, runAutonomousTeacherDistillation } from "./wasitBotV3Engine.ts";
 import { checkAndRunScheduledEodDispatch } from "./executiveReportingService.ts";
 import {
   getEventJournalFilePath,
@@ -44,6 +44,7 @@ let supervisorTimer: ReturnType<typeof setInterval> | null = null;
 let supervisorRunning = false;
 let supervisorStartedAt: string | null = null;
 let learningLastRunMs = 0;
+let teacherDistillLastRunMs = 0;
 let outboxWorkerInFlight = false;
 
 function getWorkerSpecs(): SupervisorWorkerSpec[] {
@@ -94,6 +95,18 @@ function getWorkerSpecs(): SupervisorWorkerSpec[] {
       intervalMs: 20_000,
       timeoutMs: 20_000,
       run: () => processBotLearningQueue(),
+    },
+    {
+      workerId: "autonomous_teacher_distill",
+      nameAr: "التدريب الذاتي المستقل من النموذج السحابي للمحلي",
+      intervalMs: 30 * 60_000,
+      timeoutMs: 50_000,
+      run: () => {
+        const now = Date.now();
+        if (now - teacherDistillLastRunMs < 30 * 60_000) return { skipped: true };
+        teacherDistillLastRunMs = now;
+        return runAutonomousTeacherDistillation();
+      },
     },
     {
       workerId: "task_escalation_monitor",

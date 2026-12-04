@@ -1,15 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
+  ArchiveRestore,
+  ArrowLeft,
+  ArrowRight,
   BarChart3,
+  Bell,
   Brain,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Cpu,
+  Edit3,
   Eye,
   EyeOff,
   FileText,
   GitBranch,
   History,
+  ListTodo,
   Loader2,
   Maximize2,
   MessageCircle,
@@ -18,16 +28,20 @@ import {
   Pin,
   PinOff,
   Plus,
+  RotateCcw,
   Send,
   Settings,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
-  ListTodo,
+  Terminal,
   Trash2,
   WifiOff,
   Wrench,
   X,
+  XCircle,
   Zap,
 } from "lucide-react";
 import type { BotEmployeeTask, PublicUser } from "../../shared/types.ts";
@@ -44,7 +58,7 @@ import {
   buildUserScopeLabel,
   type UserAssistantEnvelope,
 } from "../../data/wasitAssistantKnowledgeBase.ts";
-import { ApiError, apiRequest } from "../../lib/api.ts";
+import { ApiError, apiRequest, generateIdempotencyKey } from "../../lib/api.ts";
 import { setPendingOfficialReportDraft } from "../../lib/navFocus.ts";
 import { describeMicrophoneError, VoiceRecorderController } from "../../lib/voiceRecorder.ts";
 import { SECTION_LABELS, useI18n, type SectionKey } from "../../i18n.tsx";
@@ -52,7 +66,6 @@ import { toLatinDigits } from "../../shared/latinDigits.ts";
 import { AiRichCards } from "./AiRichCards.tsx";
 import { BotControlCenterPanel, type BotControlCenterSection } from "./BotControlCenterPanel.tsx";
 import { BotEmbeddedWhatsAppPanel } from "./BotEmbeddedWhatsAppPanel.tsx";
-import { AiApprovalCard } from "./AiApprovalCard.tsx";
 import { AiSettingsModal } from "./AiSettingsModal.tsx";
 import { FloatingAiRobotLauncher } from "./FloatingAiRobotLauncher.tsx";
 import { WasitRobotAvatar } from "./WasitRobotAvatar.tsx";
@@ -211,6 +224,655 @@ function SafeFormattedText({ text, isRtl }: { text: string; isRtl: boolean }) {
   );
 }
 
+interface ExtendedToolTrace {
+  toolName: string;
+  approvalLevel: "L1" | "L2" | "L3" | "L4";
+  status: "OK" | "DENIED" | "PROPOSAL_CREATED" | "ERROR";
+  summaryAr: string;
+  summaryEn: string;
+  riskTier?: string;
+  undoId?: string;
+}
+
+interface ExtendedAiMessage extends AiMessage {
+  undoId?: string;
+  riskTier?: string;
+  intentPreview?: string;
+}
+
+const AGENTIC_QUICK_ACTIONS: Array<{
+  id: string;
+  labelAr: string;
+  labelEn: string;
+  promptAr: string;
+  promptEn: string;
+  autoSend?: boolean;
+  icon: "whatsapp" | "notification" | "task" | "analytics" | "restore";
+}> = [
+  {
+    id: "whatsapp",
+    labelAr: "إرسال واتساب",
+    labelEn: "Send WhatsApp",
+    promptAr: "أرسل رسالة واتساب إلى [اسم العميل أو الرقم] نصها: ",
+    promptEn: "Send WhatsApp message to [customer/phone]: ",
+    icon: "whatsapp",
+  },
+  {
+    id: "notification",
+    labelAr: "إرسال إشعار",
+    labelEn: "Send Notification",
+    promptAr: "أرسل إشعاراً داخلياً إلى [المستخدم/الدور] بعنوان: [العنوان] والمحتوى: ",
+    promptEn: "Send in-app notification to [user/role] titled [title] with message: ",
+    icon: "notification",
+  },
+  {
+    id: "task",
+    labelAr: "إنشاء مهمة متابعة",
+    labelEn: "Create Follow-up Task",
+    promptAr: "أنشئ مهمة متابعة بعنوان: [عنوان المهمة] للموظف [الاسم] مع الملاحظات: ",
+    promptEn: "Create follow-up task titled [title] assigned to [staff] with notes: ",
+    icon: "task",
+  },
+  {
+    id: "analytics",
+    labelAr: "ملخص التحليلات",
+    labelEn: "Analytics Summary",
+    promptAr: "اعرض ملخص تحليلات العمليات ومؤشرات الأداء الشاملة للنظام",
+    promptEn: "Show comprehensive operations analytics & KPIs summary",
+    autoSend: true,
+    icon: "analytics",
+  },
+  {
+    id: "restore",
+    labelAr: "استعادة من سلة المحذوفات",
+    labelEn: "Restore from Recycle Bin",
+    promptAr: "استعد السجل من سلة المحذوفات (رقم السجل أو الاسم): ",
+    promptEn: "Restore record from recycle bin (record ID or name): ",
+    icon: "restore",
+  },
+];
+
+function getRiskTierMeta(traces: ExtendedToolTrace[], explicitTier?: string) {
+  const levels = traces.map((tr) => tr.approvalLevel);
+  const highestLevel = levels.includes("L4")
+    ? "L4"
+    : levels.includes("L3")
+      ? "L3"
+      : levels.includes("L2")
+        ? "L2"
+        : "L1";
+  const tierLabel =
+    explicitTier ||
+    traces.find((tr) => tr.riskTier)?.riskTier ||
+    (highestLevel === "L4"
+      ? "TIER_4 · CRITICAL"
+      : highestLevel === "L3"
+        ? "TIER_3 · ELEVATED"
+        : highestLevel === "L2"
+          ? "TIER_2 · STANDARD"
+          : "TIER_1 · READ");
+  const isHighRisk = highestLevel === "L3" || highestLevel === "L4";
+  return { highestLevel, tierLabel, isHighRisk };
+}
+
+function ExecutionTraceBadge({
+  msg,
+  lang,
+  t,
+  onUndo,
+  undoneIds,
+  undoingId,
+}: {
+  msg: ExtendedAiMessage;
+  lang: "ar" | "en";
+  t: (ar: string, en: string) => string;
+  onUndo: (undoId: string) => Promise<void>;
+  undoneIds: Record<string, boolean>;
+  undoingId: string | null;
+}) {
+  const [expandedTrace, setExpandedTrace] = useState(false);
+  const traces = (msg.toolTraces || []) as ExtendedToolTrace[];
+  const traceUndoId = msg.undoId || traces.find((tr) => tr.undoId)?.undoId;
+  const { highestLevel, tierLabel, isHighRisk } = getRiskTierMeta(traces, msg.riskTier);
+
+  if (traces.length === 0 && !msg.modelUsed && !msg.intentPreview) return null;
+
+  return (
+    <div className="mb-2.5 rounded-xl border border-[#0F766E]/20 bg-[#F8FAFC] p-2">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <button
+          type="button"
+          onClick={() => setExpandedTrace((v) => !v)}
+          className="inline-flex items-center gap-1.5 text-[10px] font-bold text-[#0F2933] hover:text-[#0F766E] cursor-pointer"
+        >
+          <Terminal className="w-3 h-3 text-[#0F766E] shrink-0" />
+          <span>
+            {t("تتبع التنفيذ ومعاينة النية", "Intent Preview & Execution Trace")} (
+            {toLatinDigits(String(traces.length))})
+          </span>
+          <span
+            dir="ltr"
+            className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold ${
+              isHighRisk
+                ? "bg-[#C9A227]/20 text-[#0F2933] border border-[#C9A227]/50"
+                : "bg-[#0F766E]/15 text-[#0F766E]"
+            }`}
+          >
+            {highestLevel} · {tierLabel}
+          </span>
+          {traces.length > 0 &&
+            (expandedTrace ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />)}
+        </button>
+
+        <div className="flex items-center gap-1.5">
+          {traceUndoId && (
+            <button
+              type="button"
+              disabled={Boolean(undoneIds[traceUndoId]) || undoingId === traceUndoId}
+              onClick={() => void onUndo(traceUndoId)}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
+                undoneIds[traceUndoId]
+                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                  : "bg-[#0F2933] text-[#C9A227] hover:bg-[#173A47]"
+              }`}
+            >
+              {undoingId === traceUndoId ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <RotateCcw className="w-3 h-3" />
+              )}
+              <span>
+                {undoneIds[traceUndoId] ? t("تم التراجع", "Rolled Back") : t("تراجع فوري (Undo)", "1-Click Undo")}
+              </span>
+            </button>
+          )}
+          {msg.modelUsed && (
+            <span className="text-[10px] font-mono text-slate-400" dir="ltr">
+              {msg.modelUsed}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {msg.intentPreview && (
+        <div className="mt-1 text-[10px] text-[#0F2933]/80 font-medium">{msg.intentPreview}</div>
+      )}
+
+      {traces.length > 0 && (
+        <div className={`flex flex-wrap gap-1.5 ${expandedTrace ? "mt-2 pt-1.5 border-t border-slate-200/70" : "mt-1.5"}`}>
+          {traces.map((tr, i) => (
+            <span
+              key={`${tr.toolName}-${i}`}
+              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
+                tr.status === "DENIED" || tr.status === "ERROR"
+                  ? "bg-rose-50 text-rose-700 border-rose-200"
+                  : tr.status === "PROPOSAL_CREATED"
+                    ? "bg-[#C9A227]/15 text-[#0F2933] border-[#C9A227]/40"
+                    : "bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/20"
+              }`}
+            >
+              <CheckCircle2 className="w-3 h-3 shrink-0" />
+              {expandedTrace && (
+                <span dir="ltr" className="font-mono text-[9px] opacity-80">
+                  [{tr.toolName} · {tr.approvalLevel}]
+                </span>
+              )}
+              <span>{lang === "ar" ? tr.summaryAr : tr.summaryEn}</span>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EnterpriseProposalCard({
+  proposal,
+  onUpdated,
+  onToast,
+  onUndo,
+  undoneIds,
+  undoingId,
+}: {
+  proposal: AiActionProposal;
+  onUpdated: (updated: AiActionProposal) => void;
+  onToast: (tone: "success" | "error" | "info", message: string) => void;
+  onUndo: (undoId: string) => Promise<void>;
+  undoneIds: Record<string, boolean>;
+  undoingId: string | null;
+}) {
+  const { lang, isRtl, t } = useI18n();
+  const [reason, setReason] = useState("");
+  const [confirmedCode, setConfirmedCode] = useState("");
+  const [submitting, setSubmitting] = useState<"approve" | "edit-approve" | "reject" | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [isEditingArgs, setIsEditingArgs] = useState(false);
+  const [editedArgsJson, setEditedArgsJson] = useState(() =>
+    JSON.stringify(proposal.payload || {}, null, 2)
+  );
+  const [returnedUndoId, setReturnedUndoId] = useState<string | null>(() => {
+    const p = proposal as AiActionProposal & { undoId?: string };
+    const exec = proposal.executionResult as (AiActionProposal["executionResult"] & { undoId?: string }) | null;
+    return exec?.undoId || p.undoId || null;
+  });
+  const [idemKey] = useState(() => generateIdempotencyKey());
+
+  const isL4 = proposal.approvalLevel === "L4";
+  const isExpired =
+    proposal.status === "EXPIRED" ||
+    (proposal.status === "PENDING" && new Date(proposal.expiresAt) <= new Date());
+  const isPending = proposal.status === "PENDING" && !isExpired;
+  const DiffArrow = isRtl ? ArrowLeft : ArrowRight;
+
+  const validateL4 = () => {
+    if (isL4 && proposal.reasonRequired && reason.trim().length < 4) {
+      setLocalError(
+        t(
+          "يرجى كتابة مبرر واضح (4 أحرف على الأقل) قبل اعتماد العملية الحساسة.",
+          "Please provide a clear justification (at least 4 characters) before approving."
+        )
+      );
+      return false;
+    }
+    if (
+      isL4 &&
+      proposal.confirmationCodeRequired &&
+      confirmedCode.trim().toUpperCase() !== proposal.targetCode.trim().toUpperCase()
+    ) {
+      setLocalError(
+        t(
+          `يرجى كتابة كود السجل للتأكيد الثانوي: ${proposal.targetCode}`,
+          `Please type the exact record code to confirm: ${proposal.targetCode}`
+        )
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const handleApprove = async () => {
+    setLocalError(null);
+    if (!validateL4()) return;
+
+    setSubmitting("approve");
+    try {
+      const res = await apiRequest<{
+        proposal: AiActionProposal & { undoId?: string };
+        undoId?: string;
+      }>(`/ai/proposals/${proposal.id}/approve`, {
+        method: "POST",
+        idempotencyKey: idemKey,
+        body: {
+          reason: reason.trim() || undefined,
+          confirmedCode: confirmedCode.trim() || undefined,
+        },
+      });
+      const nextUndoId =
+        res.undoId ||
+        res.proposal?.undoId ||
+        (res.proposal?.executionResult as { undoId?: string } | null)?.undoId ||
+        null;
+      if (nextUndoId) setReturnedUndoId(nextUndoId);
+      onUpdated(res.proposal);
+      onToast(
+        "success",
+        lang === "ar"
+          ? res.proposal.executionResult?.messageAr || "تم اعتماد وتنفيذ العملية بنجاح"
+          : res.proposal.executionResult?.messageEn || "Action approved and executed"
+      );
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : t("تعذر تنفيذ الاعتماد حالياً", "Unable to execute approval");
+      setLocalError(msg);
+      onToast("error", msg);
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+  const handleEditAndApprove = async () => {
+    setLocalError(null);
+    if (!validateL4()) return;
+
+    let parsedArgs: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(editedArgsJson);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        setLocalError(t("يجب أن تكون المعاملات كائن JSON صالح", "Args must be a valid JSON object"));
+        return;
+      }
+      parsedArgs = parsed as Record<string, unknown>;
+    } catch {
+      setLocalError(t("صيغة JSON غير صالحة — يرجى المراجعة", "Invalid JSON syntax — please check"));
+      return;
+    }
+
+    setSubmitting("edit-approve");
+    try {
+      const res = await apiRequest<{
+        proposal: AiActionProposal & { undoId?: string };
+        undoId?: string;
+      }>(`/ai/proposals/${proposal.id}/edit-and-approve`, {
+        method: "POST",
+        idempotencyKey: `${idemKey}-edit`,
+        body: {
+          args: parsedArgs,
+          payload: parsedArgs,
+          reason: reason.trim() || undefined,
+          confirmedCode: confirmedCode.trim() || undefined,
+        },
+      });
+      const nextUndoId =
+        res.undoId ||
+        res.proposal?.undoId ||
+        (res.proposal?.executionResult as { undoId?: string } | null)?.undoId ||
+        null;
+      if (nextUndoId) setReturnedUndoId(nextUndoId);
+      setIsEditingArgs(false);
+      onUpdated(res.proposal);
+      onToast(
+        "success",
+        lang === "ar"
+          ? res.proposal.executionResult?.messageAr || "تم تعديل المعاملات واعتماد العملية"
+          : res.proposal.executionResult?.messageEn || "Args modified and action executed"
+      );
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : t("تعذر تعديل واعتماد العملية", "Unable to modify and approve");
+      setLocalError(msg);
+      onToast("error", msg);
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+  const handleReject = async () => {
+    setLocalError(null);
+    setSubmitting("reject");
+    try {
+      const res = await apiRequest<{ proposal: AiActionProposal }>(
+        `/ai/proposals/${proposal.id}/reject`,
+        {
+          method: "POST",
+          body: { reason: reason.trim() || undefined },
+        }
+      );
+      setIsEditingArgs(false);
+      onUpdated(res.proposal);
+      onToast("info", t("تم رفض المقترح دون إجراء أي تعديل", "Proposal rejected with no changes"));
+    } catch (err) {
+      const msg =
+        err instanceof ApiError ? err.message : t("تعذر رفض المقترح", "Failed to reject proposal");
+      setLocalError(msg);
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+  const borderTone =
+    proposal.status === "EXECUTED"
+      ? "border-emerald-300 bg-emerald-50/40"
+      : proposal.status === "REJECTED" || isExpired || proposal.status === "FAILED"
+        ? "border-slate-200 bg-slate-50/80"
+        : isL4
+          ? "border-[#C9A227] bg-amber-50/40"
+          : "border-[#0F766E]/45 bg-white";
+
+  return (
+    <div className={`mt-2.5 rounded-xl border-2 overflow-hidden shadow-xs ${borderTone}`}>
+      {/* Header */}
+      <div
+        className={`px-3.5 py-2.5 border-b flex items-center justify-between gap-2 ${
+          isL4
+            ? "bg-amber-50 border-amber-200/80"
+            : proposal.status === "EXECUTED"
+              ? "bg-emerald-50 border-emerald-200/80"
+              : "bg-[#F0FDFA] border-[#0F766E]/20"
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          {isL4 ? (
+            <ShieldAlert className="w-4 h-4 text-[#C9A227] shrink-0" />
+          ) : (
+            <ShieldCheck className="w-4 h-4 text-[#0F766E] shrink-0" />
+          )}
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-[#0F2933] truncate">
+              {lang === "ar" ? proposal.titleAr : proposal.titleEn}
+            </div>
+            <div className="text-[11px] text-slate-600 truncate">
+              {lang === "ar" ? proposal.summaryAr : proposal.summaryEn}
+            </div>
+          </div>
+        </div>
+        <span
+          dir="ltr"
+          className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded shrink-0 ${
+            isL4 ? "bg-[#C9A227]/25 text-[#0F2933]" : "bg-[#0F2933] text-white"
+          }`}
+        >
+          {proposal.approvalLevel}
+        </span>
+      </div>
+
+      {/* Diff & Inline Args Editor */}
+      <div className="p-3 space-y-2.5">
+        {proposal.diff && proposal.diff.length > 0 && (
+          <div className="bg-white border border-slate-200/80 rounded-lg divide-y divide-slate-100">
+            {proposal.diff.map((row, idx) => (
+              <div key={idx} className="px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-500 font-semibold">
+                  {lang === "ar" ? row.fieldAr : row.fieldEn}
+                </span>
+                <div className="flex items-center gap-2 font-medium">
+                  <span className="text-slate-400 line-through">{row.before}</span>
+                  <DiffArrow className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                  <span className="text-[#0F2933] font-bold">{row.after}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {isPending && isEditingArgs && (
+          <div className="space-y-1.5 rounded-lg border border-[#0F766E]/30 bg-[#F8FAFC] p-2.5">
+            <div className="flex items-center justify-between text-[11px] font-bold text-[#0F2933]">
+              <span>{t("تعديل المعاملات قبل الاعتماد (JSON)", "Modify Args Inline (JSON)")}</span>
+              <span dir="ltr" className="font-mono text-[10px] text-[#0F766E]">
+                {proposal.toolName}
+              </span>
+            </div>
+            <textarea
+              dir="ltr"
+              rows={5}
+              value={editedArgsJson}
+              onChange={(e) => setEditedArgsJson(e.target.value)}
+              className="w-full font-mono text-[11px] bg-white border border-slate-300 rounded-lg p-2 text-[#0F2933] focus:outline-none focus:border-[#0F766E]"
+            />
+          </div>
+        )}
+
+        {isPending && isL4 && (
+          <div className="space-y-2 pt-1">
+            <div className="text-[11px] font-semibold text-amber-900 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#C9A227]" />
+              <span>
+                {t(
+                  "عملية حساسة (Level 4): تتطلب توثيق المبرر وتأكيد كود السجل قبل التنفيذ.",
+                  "Sensitive Operation (Level 4): Requires justification and record code confirmation."
+                )}
+              </span>
+            </div>
+            <input
+              type="text"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder={t("اكتب سبب ومبرر تنفيذ هذه العملية...", "Enter mandatory justification reason...")}
+              className="w-full text-xs bg-white border border-amber-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[#C9A227]/40"
+            />
+            {proposal.confirmationCodeRequired && (
+              <input
+                type="text"
+                dir="ltr"
+                value={confirmedCode}
+                onChange={(e) => setConfirmedCode(e.target.value)}
+                placeholder={t(
+                  `للتأكيد اكتب الكود: ${proposal.targetCode}`,
+                  `Type ${proposal.targetCode} to confirm`
+                )}
+                className="w-full text-xs font-mono bg-white border border-amber-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[#C9A227]/40"
+              />
+            )}
+          </div>
+        )}
+
+        {localError && (
+          <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+            {localError}
+          </div>
+        )}
+
+        {/* Enterprise Three-Option Rule: Approve | Modify Args & Approve | Reject */}
+        {isPending ? (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {isEditingArgs ? (
+              <>
+                <button
+                  type="button"
+                  disabled={submitting !== null}
+                  onClick={() => void handleEditAndApprove()}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold text-[#0F2933] bg-[#C9A227] hover:bg-[#b8921f] transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {submitting === "edit-approve" ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  <span>{t("حفظ واعتماد", "Save & Approve")}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting !== null}
+                  onClick={() => setIsEditingArgs(false)}
+                  className="px-3 py-2 rounded-lg text-xs font-semibold border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  {t("رجوع", "Back")}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={submitting !== null}
+                  onClick={() => void handleApprove()}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold text-white transition-colors cursor-pointer disabled:opacity-60 ${
+                    isL4
+                      ? "bg-[#C9A227] text-[#0F2933] hover:bg-[#b8921f]"
+                      : "bg-[#0F766E] hover:bg-[#0D655E]"
+                  }`}
+                >
+                  {submitting === "approve" ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>{t("اعتماد", "Approve")}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting !== null}
+                  onClick={() => setIsEditingArgs(true)}
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg text-xs font-bold border border-[#0F2933]/25 bg-[#F8FAFC] text-[#0F2933] hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-[#0F766E]" />
+                  <span>{t("تعديل واعتماد", "Modify & Approve")}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting !== null}
+                  onClick={() => void handleReject()}
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg text-xs font-semibold border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {submitting === "reject" ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5" />
+                  )}
+                  <span>{t("رفض", "Reject")}</span>
+                </button>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
+            {proposal.status === "EXECUTED" ? (
+              <div className="flex items-center gap-1.5 text-emerald-800 font-semibold">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  {lang === "ar"
+                    ? proposal.executionResult?.messageAr || "تم التنفيذ والتوثيق"
+                    : proposal.executionResult?.messageEn || "Executed & Audited"}
+                </span>
+              </div>
+            ) : proposal.status === "REJECTED" ? (
+              <div className="flex items-center gap-1.5 text-slate-600 font-medium">
+                <XCircle className="w-4 h-4 shrink-0" />
+                <span>{t("تم رفض العملية دون تنفيذ", "Rejected — no changes made")}</span>
+              </div>
+            ) : isExpired ? (
+              <div className="flex items-center gap-1.5 text-slate-500 font-medium">
+                <Clock className="w-4 h-4 shrink-0" />
+                <span>{t("انتهت صلاحية المقترح", "Proposal expired")}</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 text-rose-700 font-medium">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{t("تعذر التنفيذ", "Execution failed")}</span>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2">
+              {proposal.status === "EXECUTED" && returnedUndoId && (
+                <button
+                  type="button"
+                  disabled={Boolean(undoneIds[returnedUndoId]) || undoingId === returnedUndoId}
+                  onClick={() => void onUndo(returnedUndoId)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
+                    undoneIds[returnedUndoId]
+                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      : "bg-[#0F2933] text-[#C9A227] hover:bg-[#173A47]"
+                  }`}
+                >
+                  {undoingId === returnedUndoId ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <RotateCcw className="w-3 h-3" />
+                  )}
+                  <span>
+                    {undoneIds[returnedUndoId]
+                      ? t("تم التراجع", "Rolled Back")
+                      : t("تراجع فوري (Undo)", "1-Click Undo")}
+                  </span>
+                </button>
+              )}
+
+              {proposal.executionResult?.auditSequenceNumber && (
+                <span className="font-mono text-[10px] text-slate-500" dir="ltr">
+                  Audit #{toLatinDigits(String(proposal.executionResult.auditSequenceNumber))}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function AiAssistantDrawer({
   open,
   onOpenChange,
@@ -241,9 +903,9 @@ export function AiAssistantDrawer({
   const [engineMode, setEngineMode] = useState<"OFFLINE_LOCAL" | "CUSTOM_MULTI_MODEL">(() => {
     try {
       const saved = typeof window !== "undefined" ? window.localStorage.getItem("wasit_ai_engine_mode_v1") : null;
-      return saved === "CUSTOM_MULTI_MODEL" ? "CUSTOM_MULTI_MODEL" : "OFFLINE_LOCAL";
+      return saved === "OFFLINE_LOCAL" ? "OFFLINE_LOCAL" : "CUSTOM_MULTI_MODEL";
     } catch {
-      return "OFFLINE_LOCAL";
+      return "CUSTOM_MULTI_MODEL";
     }
   });
   const handleEngineModeChange = (nextMode: "OFFLINE_LOCAL" | "CUSTOM_MULTI_MODEL") => {
@@ -258,6 +920,26 @@ export function AiAssistantDrawer({
   const [workspaceSection, setWorkspaceSection] = useState<BotControlCenterSection>("chat");
   const canManageControlCenter = Boolean(user.isOfficeOwner || user.permissions.includes("office:manage"));
   const [waInitialQuery, setWaInitialQuery] = useState<string>("");
+  const handleSettingsClose = useCallback(() => setSettingsOpen(false), []);
+  const handleSettingsUpdated = useCallback((nextUsage?: AiUsageSummary) => {
+    if (nextUsage) setUsage(nextUsage);
+  }, []);
+
+  useEffect(() => {
+    const canEdit = Boolean(
+      user.isOfficeOwner ||
+        user.permissions.includes("assistant:settings:manage") ||
+        user.permissions.includes("office:manage")
+    );
+    if (!open || !canEdit) return;
+    apiRequest<{ config?: { engineMode?: "OFFLINE_LOCAL" | "CUSTOM_MULTI_MODEL" } }>("/ai/engine-config")
+      .then((res) => {
+        if (res?.config?.engineMode) {
+          setEngineMode(res.config.engineMode);
+        }
+      })
+      .catch(() => {});
+  }, [open, user]);
   const [drawerTasks, setDrawerTasks] = useState<BotEmployeeTask[]>([]);
   const [loadingTasks, setLoadingTasks] = useState(false);
 
@@ -418,6 +1100,9 @@ export function AiAssistantDrawer({
     return () => cleanupRecordingStream();
   }, [cleanupRecordingStream]);
 
+  const onSessionExpiredRef = useRef(onSessionExpired);
+  onSessionExpiredRef.current = onSessionExpired;
+
   const fetchThreadsList = useCallback(async () => {
     setLoadingThreads(true);
     try {
@@ -431,12 +1116,12 @@ export function AiAssistantDrawer({
       setUsage(res.usage);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        onSessionExpired?.();
+        onSessionExpiredRef.current?.();
       }
     } finally {
       setLoadingThreads(false);
     }
-  }, [onSessionExpired]);
+  }, []);
 
   const loadThread = useCallback(
     async (threadId: string) => {
@@ -935,6 +1620,52 @@ export function AiAssistantDrawer({
       setSending(false);
     }
   };
+
+  const [undoneIds, setUndoneIds] = useState<Record<string, boolean>>({});
+  const [undoingId, setUndoingId] = useState<string | null>(null);
+
+  const handleUndo = useCallback(
+    async (undoId: string) => {
+      if (!undoId || undoneIds[undoId] || undoingId) return;
+      setUndoingId(undoId);
+      try {
+        const res = await apiRequest<{
+          success?: boolean;
+          messageAr?: string;
+          messageEn?: string;
+        }>(`/ai/undo/${undoId}`, { method: "POST" });
+        setUndoneIds((prev) => ({ ...prev, [undoId]: true }));
+        onToast(
+          "success",
+          lang === "ar"
+            ? res?.messageAr || "تم التراجع عن العملية واستعادة الحالة السابقة بنجاح"
+            : res?.messageEn || "Action rolled back and previous state restored"
+        );
+      } catch (err) {
+        const msg =
+          err instanceof ApiError
+            ? err.message
+            : t("تعذر التراجع عن العملية", "Failed to roll back action");
+        onToast("error", msg);
+      } finally {
+        setUndoingId(null);
+      }
+    },
+    [lang, onToast, t, undoneIds, undoingId]
+  );
+
+  const handleAgenticQuickAction = useCallback(
+    (action: (typeof AGENTIC_QUICK_ACTIONS)[number]) => {
+      const prompt = lang === "ar" ? action.promptAr : action.promptEn;
+      if (action.autoSend) {
+        void sendMessage(prompt);
+        return;
+      }
+      setDraft(prompt);
+      setTimeout(() => composerRef.current?.focus(), 60);
+    },
+    [lang]
+  );
 
   const handleProposalUpdated = (updated: AiActionProposal) => {
     setProposalsById((prev) => ({ ...prev, [updated.id]: updated }));
@@ -1541,32 +2272,14 @@ export function AiAssistantDrawer({
                                   </div>
                                 )}
 
-                                {(msg.toolTraces && msg.toolTraces.length > 0) || msg.modelUsed ? (
-                                  <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2 pb-2 border-b border-slate-100">
-                                    <div className="flex flex-wrap gap-1.5">
-                                      {(msg.toolTraces || []).map((tr, i) => (
-                                        <span
-                                          key={i}
-                                          className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded ${
-                                            tr.status === "DENIED"
-                                              ? "bg-rose-50 text-rose-700"
-                                              : tr.status === "PROPOSAL_CREATED"
-                                                ? "bg-amber-50 text-amber-800"
-                                                : "bg-[#F0F8F8] text-[#167D83]"
-                                          }`}
-                                        >
-                                          <CheckCircle2 className="w-3 h-3 shrink-0" />
-                                          <span>{lang === "ar" ? tr.summaryAr : tr.summaryEn}</span>
-                                        </span>
-                                      ))}
-                                    </div>
-                                    {msg.modelUsed && (
-                                      <span className="text-[10px] font-mono text-slate-400" dir="ltr">
-                                        {msg.modelUsed}
-                                      </span>
-                                    )}
-                                  </div>
-                                ) : null}
+                                <ExecutionTraceBadge
+                                  msg={msg as ExtendedAiMessage}
+                                  lang={lang}
+                                  t={t}
+                                  onUndo={handleUndo}
+                                  undoneIds={undoneIds}
+                                  undoingId={undoingId}
+                                />
 
                                 <SafeFormattedText text={msg.content} isRtl={isRtl} />
 
@@ -1609,11 +2322,14 @@ export function AiAssistantDrawer({
                                   )}
 
                                 {linkedProposals.map((prop) => (
-                                  <AiApprovalCard
+                                  <EnterpriseProposalCard
                                     key={prop.id}
                                     proposal={prop}
                                     onUpdated={handleProposalUpdated}
                                     onToast={onToast}
+                                    onUndo={handleUndo}
+                                    undoneIds={undoneIds}
+                                    undoingId={undoingId}
                                   />
                                 ))}
                               </div>
@@ -1813,7 +2529,7 @@ export function AiAssistantDrawer({
                 <span className="font-mono text-slate-400 shrink-0" dir="ltr">
                   {usage?.operationMode === "local_only"
                     ? "wasit-local-engine"
-                    : usage?.activeModel || activeTierMeta.modelCode}
+                    : usage?.activeModel || "glm-5.3-flash"}
                 </span>
               </div>
             </div>
@@ -1825,10 +2541,8 @@ export function AiAssistantDrawer({
       {canManageSettings && (
         <AiSettingsModal
           open={settingsOpen}
-          onClose={() => setSettingsOpen(false)}
-          onSettingsUpdated={(nextUsage) => {
-            if (nextUsage) setUsage(nextUsage);
-          }}
+          onClose={handleSettingsClose}
+          onSettingsUpdated={handleSettingsUpdated}
           onToast={onToast}
         />
       )}

@@ -24,7 +24,7 @@ import {
   verifySameOriginRequest,
 } from "./core/security/serverHardening.ts";
 import { executeGuardedSql } from "./devSqlEngine.ts";
-import { registerDevVaultRoutes } from "./devVaultController.ts";
+import { registerDevVaultRoutes, verifyZeroTrustVaultGate } from "./devVaultController.ts";
 import {
   createTableSnapshot,
   getDatabaseHealthSummary,
@@ -39,19 +39,37 @@ import {
   generateSecureToken,
   hashPasswordSync,
   hashToken,
+  isProductionRuntime,
   parseCookies,
   SESSION_COOKIE_NAME,
   timingSafeStringEqual,
+  validatePasswordStrength,
   verifyPasswordSync,
 } from "./security.ts";
 import {
   appendAuditLog,
+  createDefaultDevVaultState,
+  getDevVaultPassword,
   getStore,
   isOfficeInitialized,
   registerSessionInIndex,
   saveStore,
+  setDevVaultPassword,
+  toPublicUser,
   type InternalSession,
+  type InternalUser,
 } from "./store.ts";
+import { revokeAllUserSessions } from "./middleware/auth.ts";
+import { broadcastDataChange } from "./sse.ts";
+import {
+  normalizeDigitsToLatin,
+  normalizePasswordInput,
+} from "../src/shared/inputSanitizers.ts";
+import { PERMISSION_CATALOG_LIST } from "../src/shared/permissionCatalog.ts";
+import type { AiAuthActor } from "./ai/rbacPolicy.ts";
+import { executeGovernedBotTool, getBotCircuitBreakerStatus, queryBotForensicAudit } from "./services/wasitBotEngine.ts";
+import { WASIT_BOT_TOOL_CATALOG } from "./services/wasitBotTools.ts";
+import { validateLearnedSkillsCompatibility } from "./services/wasitBotV3Engine.ts";
 
 const DEV_SESSION_COOKIE = "wasit_dev_session";
 const DEV_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
@@ -324,9 +342,13 @@ export function createDevConsoleRouter(): express.Router {
     });
   });
 
-  // One-time atomic local developer claim (strictly disabled in production and once claimed OR when env vars are set)
+  // One-time atomic local developer claim.
+  // Hardened: always disabled on production hosts, and outside an explicit
+  // local development runtime a DEV_CLAIM_TOKEN is mandatory. This prevents an
+  // internet-exposed deployment that forgot NODE_ENV=production from being
+  // claimed by an anonymous attacker.
   router.post("/auth/claim", (req, res) => {
-    if (process.env.NODE_ENV === "production") {
+    if (isProductionRuntime()) {
       res.status(403).json({
         code: "DEV_CLAIM_DISABLED_IN_PROD",
         message: "التهيئة المباشرة لحساب المطور معطلة في بيئة الإنتاج. يرجى ضبط متغيرات البيئة DEV_PORTAL_EMAIL و DEV_PORTAL_PASSWORD_HASH.",
@@ -334,7 +356,22 @@ export function createDevConsoleRouter(): express.Router {
       return;
     }
 
+    const nodeEnv = (process.env.NODE_ENV || "").trim().toLowerCase();
+    const clientIp = getClientIp(req);
+    const isLoopbackRequest =
+      clientIp === "127.0.0.1" || clientIp === "::1" || clientIp === "::ffff:127.0.0.1";
+    const tokenlessClaimAllowed = nodeEnv === "development" && isLoopbackRequest;
     const requiredClaimToken = (process.env.DEV_CLAIM_TOKEN || "").trim();
+
+    if (!requiredClaimToken && !tokenlessClaimAllowed) {
+      res.status(403).json({
+        code: "DEV_CLAIM_TOKEN_REQUIRED",
+        message:
+          "تأسيس حساب المطور يتطلب ضبط DEV_CLAIM_TOKEN ما لم تكن تعمل في بيئة تطوير محلية (NODE_ENV=development) عبر loopback.",
+      });
+      return;
+    }
+
     if (requiredClaimToken) {
       const providedClaimToken = String(req.body?.claimToken || "").trim();
       if (!providedClaimToken || !timingSafeStringEqual(providedClaimToken, requiredClaimToken)) {
@@ -948,6 +985,7 @@ export function createDevConsoleRouter(): express.Router {
   });
 
   router.post("/db/tables/:tableName/rows", requireDevAuth, (req: DevAuthenticatedRequest, res) => {
+    if (!verifyZeroTrustVaultGate(req, res, "DB_ROW_INSERT")) return;
     const desc = resolveTableDescriptor(req.params.tableName);
     if (!desc) {
       res.status(404).json({ message: "الجدول غير موجود." });
@@ -991,6 +1029,7 @@ export function createDevConsoleRouter(): express.Router {
   });
 
   router.patch("/db/tables/:tableName/rows/:rowId", requireDevAuth, (req: DevAuthenticatedRequest, res) => {
+    if (!verifyZeroTrustVaultGate(req, res, "DB_ROW_UPDATE")) return;
     const desc = resolveTableDescriptor(req.params.tableName);
     if (!desc) {
       res.status(404).json({ message: "الجدول غير موجود." });
@@ -1038,6 +1077,7 @@ export function createDevConsoleRouter(): express.Router {
   });
 
   router.delete("/db/tables/:tableName/rows/:rowId", requireDevAuth, (req: DevAuthenticatedRequest, res) => {
+    if (!verifyZeroTrustVaultGate(req, res, "DB_ROW_DELETE")) return;
     const desc = resolveTableDescriptor(req.params.tableName);
     if (!desc) {
       res.status(404).json({ message: "الجدول غير موجود." });
@@ -1077,6 +1117,7 @@ export function createDevConsoleRouter(): express.Router {
   });
 
   router.post("/sql/execute", requireDevAuth, (req: DevAuthenticatedRequest, res) => {
+    if (!verifyZeroTrustVaultGate(req, res, "SQL_EXECUTE")) return;
     const sql = String(req.body?.sql || "").trim();
     const params = Array.isArray(req.body?.params) ? req.body.params : [];
     const confirmDestructive = Boolean(req.body?.confirmDestructive);
@@ -1155,6 +1196,7 @@ export function createDevConsoleRouter(): express.Router {
   });
 
   router.post("/sql/snapshots/:snapshotId/restore", requireDevAuth, (req: DevAuthenticatedRequest, res) => {
+    if (!verifyZeroTrustVaultGate(req, res, "SQL_SNAPSHOT_RESTORE")) return;
     try {
       const { snapshot, restoredCount } = restoreTableSnapshot(req.params.snapshotId);
       appendAuditLog({
@@ -1324,6 +1366,493 @@ export function createDevConsoleRouter(): express.Router {
       message:
         "تم قفل التنزيل المباشر للنسخة الاحتياطية أمنياً. يرجى استخدام «مركز التهيئة والنسخ» مع التحقق عبر درع الخزنة (Vault Key + TOTP).",
     });
+  });
+
+  // ---------------------------------------------------------------------------
+  // System Accounts Manager (View, Reveal/Change Password, Create Account, Status)
+  // ---------------------------------------------------------------------------
+  router.get("/accounts", requireDevAuth, (_req: DevAuthenticatedRequest, res) => {
+    const store = getStore();
+    const accounts = store.users
+      .filter((u) => !u.deletedAt)
+      .map((u) => {
+        const pub = toPublicUser(u, store);
+        return {
+          id: pub.id,
+          fullName: pub.fullName,
+          username: pub.username || null,
+          email: pub.email,
+          phone: pub.phone ? normalizeDigitsToLatin(pub.phone) : null,
+          status: pub.status,
+          isOwner: pub.isOfficeOwner,
+          roleIds: pub.roleIds,
+          roles: pub.roles,
+          delegateCountry: pub.delegateCountry || null,
+          countryScopedAccess: Boolean(pub.countryScopedAccess),
+          lastLoginAt: pub.lastLoginAt,
+          createdAt: pub.createdAt,
+          hasVaultPassword: Boolean(getDevVaultPassword(store, u.id)),
+          vaultUpdatedAt: store.devPortal?.devCredentialVault?.[u.id]?.updatedAt || null,
+        };
+      });
+
+    res.json({
+      accounts,
+      roles: store.roles.map((r) => ({
+        id: r.id,
+        name: r.name,
+        displayNameAr: r.displayNameAr,
+        descriptionAr: r.descriptionAr,
+      })),
+      countries: store.delegateCountries || [],
+    });
+  });
+
+  router.post("/accounts/:userId/reveal-password", requireDevAuth, (req: DevAuthenticatedRequest, res) => {
+    if (!verifyZeroTrustVaultGate(req, res, "DEV_ACCOUNT_PASSWORD_REVEAL")) return;
+    const store = getStore();
+    const user = store.users.find((u) => u.id === req.params.userId && !u.deletedAt);
+    if (!user) {
+      res.status(404).json({ message: "الحساب غير موجود." });
+      return;
+    }
+
+    const vaultPassword = getDevVaultPassword(store, user.id);
+    if (!store.devPortal.vault) {
+      store.devPortal.vault = createDefaultDevVaultState();
+    }
+    const vaultState = store.devPortal.vault;
+    vaultState.securityAuditLog.unshift({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      action: "DEV_ACCOUNT_PASSWORD_REVEALED",
+      outcome: "ALLOWED",
+      actorEmail: req.devSession?.email || "dev-console",
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers["user-agent"] || "dev-console").slice(0, 120),
+      details: `Revealed credential status for ${user.email} (${user.id})`,
+    });
+    if (vaultState.securityAuditLog.length > 200) {
+      vaultState.securityAuditLog = vaultState.securityAuditLog.slice(0, 200);
+    }
+    appendAuditLog({
+      actorUserId: "dev-console",
+      action: "DEV_ACCOUNT_PASSWORD_REVEALED",
+      entityName: "User",
+      entityId: user.id,
+      ipAddress: getClientIp(req),
+      newValues: { hasVaultPassword: Boolean(vaultPassword) },
+    });
+    saveStore();
+
+    if (!vaultPassword) {
+      res.json({
+        hasVaultPassword: false,
+        password: null,
+        message: "مشفرة (اضغط تعيين كلمة سر جديدة)",
+      });
+      return;
+    }
+
+    res.json({
+      hasVaultPassword: true,
+      password: vaultPassword,
+    });
+  });
+
+  router.post("/accounts/:userId/set-password", requireDevAuth, (req: DevAuthenticatedRequest, res) => {
+    if (!verifyZeroTrustVaultGate(req, res, "DEV_ACCOUNT_PASSWORD_SET")) return;
+    const store = getStore();
+    const user = store.users.find((u) => u.id === req.params.userId && !u.deletedAt);
+    if (!user) {
+      res.status(404).json({ message: "الحساب غير موجود." });
+      return;
+    }
+
+    const rawPwd = typeof req.body?.password === "string" ? req.body.password : "";
+    const normalizedPwd = normalizePasswordInput(rawPwd);
+    const strength = validatePasswordStrength(normalizedPwd);
+    if (!strength.isValid) {
+      res.status(400).json({ message: strength.errors.join(" — ") });
+      return;
+    }
+
+    user.passwordHash = hashPasswordSync(normalizedPwd);
+    if (req.body?.activate === true || user.status === "PENDING_ACTIVATION") {
+      user.status = "ACTIVE";
+    }
+    setDevVaultPassword(store, user.id, normalizedPwd, req.devSession?.email || "dev-console");
+    revokeAllUserSessions(user.id);
+    store.loginAttempts = store.loginAttempts.filter(
+      (a) => a.identifierNormalized !== user.email.toLowerCase()
+    );
+
+    appendAuditLog({
+      actorUserId: "dev-console",
+      action: "DEV_ACCOUNT_PASSWORD_CHANGED",
+      entityName: "User",
+      entityId: user.id,
+      ipAddress: getClientIp(req),
+    });
+    saveStore();
+    broadcastDataChange({
+      scope: "office",
+      method: "POST",
+      path: `/api/dev/accounts/${user.id}/set-password`,
+      timestamp: new Date().toISOString(),
+    });
+
+    res.json({
+      success: true,
+      userId: user.id,
+      hasVaultPassword: true,
+      message: "تم تحديث كلمة المرور بنجاح وحفظها في خزنة المطور.",
+    });
+  });
+
+  router.post("/accounts", requireDevAuth, (req: DevAuthenticatedRequest, res) => {
+    const store = getStore();
+    const fullName = String(req.body?.fullName || "").trim();
+    const username = req.body?.username ? String(req.body.username).trim() : null;
+    const rawEmail = String(req.body?.email || "").trim().toLowerCase();
+    const phone = req.body?.phone ? normalizeDigitsToLatin(String(req.body.phone).trim()) : null;
+    const roleIds = Array.isArray(req.body?.roleIds) ? req.body.roleIds.map(String) : [];
+    const rawPwd = typeof req.body?.password === "string" ? req.body.password : "";
+    const normalizedPwd = normalizePasswordInput(rawPwd);
+    const status = req.body?.status === "SUSPENDED" ? "SUSPENDED" : "ACTIVE";
+    const delegateCountry = req.body?.delegateCountry ? String(req.body.delegateCountry).trim() : null;
+    const countryScopedAccess = Boolean(req.body?.countryScopedAccess && delegateCountry);
+
+    if (fullName.length < 2) {
+      res.status(400).json({ message: "يرجى إدخال الاسم الكامل (حرفين على الأقل)." });
+      return;
+    }
+    if (!rawEmail || !rawEmail.includes("@")) {
+      res.status(400).json({ message: "يرجى إدخال بريد إلكتروني صحيح." });
+      return;
+    }
+    const strength = validatePasswordStrength(normalizedPwd);
+    if (!strength.isValid) {
+      res.status(400).json({ message: strength.errors.join(" — ") });
+      return;
+    }
+    if (store.users.some((u) => !u.deletedAt && u.email.toLowerCase() === rawEmail)) {
+      res.status(409).json({ message: "البريد الإلكتروني مسجل لحساب آخر بالفعل." });
+      return;
+    }
+    if (username && store.users.some((u) => !u.deletedAt && u.username?.toLowerCase() === username.toLowerCase())) {
+      res.status(409).json({ message: "اسم المستخدم مسجل لحساب آخر بالفعل." });
+      return;
+    }
+
+    const validRoles = store.roles.filter((r) => roleIds.includes(r.id));
+    if (validRoles.length === 0) {
+      res.status(400).json({ message: "يرجى اختيار دور وظيفي واحد على الأقل." });
+      return;
+    }
+
+    const newUserId = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const newUser: InternalUser = {
+      id: newUserId,
+      email: rawEmail,
+      username,
+      passwordHash: hashPasswordSync(normalizedPwd),
+      fullName,
+      phone,
+      status,
+      roleIds: validRoles.map((r) => r.id),
+      delegateCountry,
+      countryScopedAccess,
+      lastLoginAt: null,
+      createdAt: nowIso,
+      deletedAt: null,
+      notificationPrefs: {
+        inApp: true,
+        whatsapp: true,
+        sms: false,
+        consentGiven: true,
+        quietHoursStart: "23:00",
+        quietHoursEnd: "07:00",
+      },
+    };
+
+    store.users.push(newUser);
+    setDevVaultPassword(store, newUserId, normalizedPwd, req.devSession?.email || "dev-console");
+    appendAuditLog({
+      actorUserId: "dev-console",
+      action: "DEV_ACCOUNT_CREATED",
+      entityName: "User",
+      entityId: newUserId,
+      ipAddress: getClientIp(req),
+      newValues: { email: rawEmail, username, roleIds: newUser.roleIds, status },
+    });
+    saveStore();
+    broadcastDataChange({
+      scope: "office",
+      method: "POST",
+      path: "/api/dev/accounts",
+      timestamp: nowIso,
+    });
+
+    const pub = toPublicUser(newUser, store);
+    res.status(201).json({
+      account: {
+        id: pub.id,
+        fullName: pub.fullName,
+        username: pub.username || null,
+        email: pub.email,
+        phone: pub.phone,
+        status: pub.status,
+        isOwner: pub.isOfficeOwner,
+        roleIds: pub.roleIds,
+        roles: pub.roles,
+        delegateCountry: pub.delegateCountry || null,
+        countryScopedAccess: Boolean(pub.countryScopedAccess),
+        lastLoginAt: pub.lastLoginAt,
+        createdAt: pub.createdAt,
+        hasVaultPassword: true,
+      },
+    });
+  });
+
+  router.patch("/accounts/:userId/status", requireDevAuth, (req: DevAuthenticatedRequest, res) => {
+    const store = getStore();
+    const user = store.users.find((u) => u.id === req.params.userId && !u.deletedAt);
+    if (!user) {
+      res.status(404).json({ message: "الحساب غير موجود." });
+      return;
+    }
+    const nextStatus = req.body?.status === "SUSPENDED" ? "SUSPENDED" : "ACTIVE";
+    if (user.id === store.office?.ownerId && nextStatus === "SUSPENDED") {
+      res.status(400).json({ message: "لا يمكن تعليق حساب مالك المكتب الأساسي." });
+      return;
+    }
+    user.status = nextStatus;
+    if (nextStatus === "SUSPENDED") {
+      revokeAllUserSessions(user.id);
+    }
+    appendAuditLog({
+      actorUserId: "dev-console",
+      action: "DEV_ACCOUNT_STATUS_CHANGED",
+      entityName: "User",
+      entityId: user.id,
+      ipAddress: getClientIp(req),
+      newValues: { status: nextStatus },
+    });
+    saveStore();
+    broadcastDataChange({
+      scope: "office",
+      method: "PATCH",
+      path: `/api/dev/accounts/${user.id}/status`,
+      timestamp: new Date().toISOString(),
+    });
+    res.json({ success: true, status: nextStatus });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Embedded Unrestricted Developer AI Assistant («مساعد المطور الشامل»)
+  // ---------------------------------------------------------------------------
+  function buildDeveloperGodActor(req: DevAuthenticatedRequest): AiAuthActor {
+    return {
+      userId: "dev-console",
+      userEmail: req.devSession?.email || "dev@wasit.local",
+      userName: "Developer God Mode",
+      isOwner: true,
+      isDeveloperGodMode: true,
+      roles: ["DEVELOPER_GOD_MODE", "OWNER", "General Manager"],
+      roleLabelsAr: ["مطور النظام الشامل"],
+      roleLabelsEn: ["Developer God Mode"],
+      permissions: PERMISSION_CATALOG_LIST.map((p) => p.code),
+      assignedCountry: null,
+      maskFinancials: false,
+      maskPhones: false,
+      maskSponsorDetails: false,
+      canManageSettings: true,
+      canSendToReports: true,
+      ipAddress: getClientIp(req),
+    };
+  }
+
+  router.get("/ai/tools", requireDevAuth, (_req: DevAuthenticatedRequest, res) => {
+    const devTools = [
+      { name: "inspect_system_diagnostics", module: "developer", labelAr: "فحص تشخيصات النظام" },
+      { name: "analyze_account_and_rbac_issues", module: "developer", labelAr: "تحليل وإصلاح الحسابات والصلاحيات" },
+      { name: "inspect_and_patch_store_records", module: "developer", labelAr: "فحص وتعديل سجلات المستودع" },
+      { name: "analyze_codebase_and_logs", module: "developer", labelAr: "تحليل السجلات والأخطاء" },
+      { name: "run_system_health_repair", module: "developer", labelAr: "تشغيل الإصلاح الذاتي للنظام" },
+    ];
+    const erpTools = WASIT_BOT_TOOL_CATALOG.map((t) => ({
+      name: t.name,
+      module: t.module,
+      labelAr: t.descriptionAr,
+    }));
+    res.json({
+      mode: "DEVELOPER_GOD_MODE",
+      totalTools: devTools.length + erpTools.length,
+      tools: [...devTools, ...erpTools],
+    });
+  });
+
+  router.get("/ai/observability", requireDevAuth, (_req: DevAuthenticatedRequest, res) => {
+    const store = getStore();
+    const audits = queryBotForensicAudit({ limit: 500 });
+    const totalExecutions = audits.length;
+    const successCount = audits.filter((a) => a.observedEffect?.result === "SUCCESS").length;
+    const successRatePct = totalExecutions > 0 ? Math.round((successCount / totalExecutions) * 100) : 100;
+    const activeSkills = (store.botLearnedSkills || []).filter((s) => s.status === "ACTIVE").length;
+    const totalSkills = (store.botLearnedSkills || []).length;
+    const overdueInvoices = (store.invoices || []).filter(
+      (i) => i.status === "ISSUED" || i.status === "PARTIALLY_PAID"
+    ).length;
+    const stalledRequests = (store.requests || []).filter((r) => r.status === "OPEN").length;
+    const pendingTasks = (store.botEmployeeTasks || []).filter((t) => t.status === "PENDING").length;
+    const validToolNames = new Set(WASIT_BOT_TOOL_CATALOG.map((t) => t.name));
+    const skillHealth = validateLearnedSkillsCompatibility(validToolNames);
+
+    res.json({
+      successRatePct,
+      totalExecutions,
+      activeSkills,
+      totalSkills,
+      skillHealth,
+      circuitBreakers: getBotCircuitBreakerStatus(),
+      proactiveBottlenecks: {
+        overdueInvoices,
+        stalledRequests,
+        pendingTasks,
+      },
+    });
+  });
+
+  router.post("/ai/chat", requireDevAuth, async (req: DevAuthenticatedRequest, res) => {
+    try {
+      const message = String(req.body?.message || "").trim();
+      const explicitTool = req.body?.toolName ? String(req.body.toolName).trim() : null;
+      const explicitArgs =
+        req.body?.args && typeof req.body.args === "object"
+          ? (req.body.args as Record<string, unknown>)
+          : {};
+      const engineMode = req.body?.engineMode === "CUSTOM_MULTI_MODEL" ? "CUSTOM_MULTI_MODEL" : "OFFLINE_LOCAL";
+      const language = req.body?.language === "en" ? "en" : "ar";
+
+      if (!message && !explicitTool) {
+        res.status(400).json({ message: "يرجى كتابة أمر أو تحديد أداة للتنفيذ." });
+        return;
+      }
+
+      const actor = buildDeveloperGodActor(req);
+      const threadId = `dev-ai-${crypto.randomUUID()}`;
+      const messageId = `dev-msg-${crypto.randomUUID()}`;
+      const executedTools: Array<{ toolName: string; result: unknown }> = [];
+
+      const runTool = async (tName: string, tArgs: Record<string, unknown>) => {
+        const result = await executeGovernedBotTool(tName, tArgs, {
+          actor,
+          threadId,
+          messageId,
+          language,
+          richCards: [],
+          proposals: [],
+          traces: [],
+          channel: "API",
+          originalRequest: message || tName,
+        });
+        executedTools.push({ toolName: tName, result });
+        return result;
+      };
+
+      if (explicitTool) {
+        const out = await runTool(explicitTool, explicitArgs);
+        const summary =
+          (out as { summaryAr?: string; summaryEn?: string })?.summaryAr ||
+          JSON.stringify(out, null, 2);
+        res.json({
+          reply: summary,
+          engineMode,
+          godMode: true,
+          executedTools,
+        });
+        return;
+      }
+
+      const lower = message.toLowerCase();
+      const replies: string[] = [];
+
+      if (/إصلاح|اصلاح|repair|heal|فك تجميد|unfreeze/.test(lower)) {
+        if (/حساب|مستخدم|مالك|مدير|owner|gm|account|login|دخول/.test(lower)) {
+          const out = (await runTool("analyze_account_and_rbac_issues", {
+            identifier: /gm|مدير/.test(lower) ? "gm" : "owner",
+            autoRepair: true,
+          })) as { summaryAr?: string };
+          if (out?.summaryAr) replies.push(out.summaryAr);
+        } else {
+          const out = (await runTool("run_system_health_repair", {
+            unfreeze: /تجميد|unfreeze/.test(lower),
+          })) as { summaryAr?: string };
+          if (out?.summaryAr) replies.push(out.summaryAr);
+        }
+      } else if (/مؤشرات|تحليل|احصائيات|إحصائيات|kpi|analytics/.test(lower)) {
+        const out = (await runTool("analyze_operations_kpis", {})) as { summaryAr?: string; messageAr?: string };
+        replies.push(out?.summaryAr || out?.messageAr || "تم تحليل مؤشرات الأداء الشاملة.");
+      } else if (/سلة|محذوفات|استعادة|recycle|restore/.test(lower)) {
+        const out = (await runTool("list_recycle_bin", {})) as { summaryAr?: string; items?: unknown[] };
+        replies.push(
+          out?.summaryAr ||
+            `سلة المهملات: تم العثور على ${(out?.items || []).length} عناصر قابلة للاستعادة.`
+        );
+      } else if (/واتساب|whatsapp/.test(lower)) {
+        const out = (await runTool("search_whatsapp_chats", { query: "" })) as { summaryAr?: string; chats?: unknown[] };
+        replies.push(
+          out?.summaryAr ||
+            `محادثات واتساب: ${(out?.chats || []).length} محادثة متاحة. لإرسال رسالة مباشرة استخدم أداة send_whatsapp_message.`
+        );
+      } else if (/تنبيه|إشعار|اشعار|notification/.test(lower)) {
+        const out = (await runTool("send_in_app_notification", {
+          title: "تنبيه من وحدة المطور",
+          body: message,
+          targetRole: "ALL",
+        })) as { summaryAr?: string; messageAr?: string };
+        replies.push(out?.summaryAr || out?.messageAr || "تم إرسال الإشعار الداخلي بنجاح.");
+      } else if (/مهمة|متابعة|تذكير|task|followup|reminder/.test(lower)) {
+        const out = (await runTool("create_followup_task", {
+          title: message.slice(0, 120),
+        })) as { summaryAr?: string; messageAr?: string };
+        replies.push(out?.summaryAr || out?.messageAr || "تم إنشاء مهمة المتابعة بنجاح.");
+      } else if (/حساب|صلاحيات|مالك|مدير|account|rbac|owner|gm/.test(lower)) {
+        const out = (await runTool("analyze_account_and_rbac_issues", {
+          identifier: /gm|مدير عام|المدير/.test(lower) ? "gm" : "owner",
+          autoRepair: false,
+        })) as { summaryAr?: string };
+        if (out?.summaryAr) replies.push(out.summaryAr);
+      } else if (/سجل|أخطاء|اخطاء|log|error|audit|تدقيق/.test(lower)) {
+        const out = (await runTool("analyze_codebase_and_logs", {})) as { summaryAr?: string };
+        if (out?.summaryAr) replies.push(out.summaryAr);
+      } else if (/جدول|بيانات|سجلات|table|record|patch|store|users|customers|candidates/.test(lower)) {
+        const tableMatch = lower.match(/\b(users|customers|candidates|requests|invoices|procedures|whatsappchats)\b/);
+        const out = (await runTool("inspect_and_patch_store_records", {
+          tableName: tableMatch ? tableMatch[1] : "users",
+        })) as { summaryAr?: string };
+        if (out?.summaryAr) replies.push(out.summaryAr);
+      } else {
+        // Default: comprehensive system diagnostics
+        const diag = (await runTool("inspect_system_diagnostics", {})) as { summaryAr?: string };
+        if (diag?.summaryAr) replies.push(diag.summaryAr);
+      }
+
+      res.json({
+        reply:
+          replies.join("\n\n") ||
+          "تم تنفيذ طلب المطور بنجاح بصلاحية DEVELOPER_GOD_MODE الكاملة.",
+        engineMode,
+        godMode: true,
+        executedTools,
+      });
+    } catch (err) {
+      res.status(500).json({
+        message: err instanceof Error ? err.message : "تعذر تنفيذ أمر مساعد المطور",
+      });
+    }
   });
 
   // Mount Zero-Trust Vault Shield, TOTP 2FA, Granular Reset, Credential Rescue & Safe Backup/Restore routes

@@ -12,9 +12,12 @@ if (fs.existsSync(rootEnvLocalPath)) dotenv.config({ path: rootEnvLocalPath, ove
 if (shellPort) process.env.PORT = shellPort;
 
 import { createServer as createViteServer } from "vite";
-import { createApiRouter } from "./server/routes.ts";
-import { applyServerSecurityHeaders } from "./server/core/security/serverHardening.ts";
-import { getStore } from "./server/store.ts";
+import { getInitializedApp } from "./server/app.ts";
+import {
+  closePostgresPool,
+  isPostgresConfigured,
+} from "./server/db/postgresPool.ts";
+import { flushPostgresSave } from "./server/db/postgresPersistence.ts";
 import { stopWatchdogScheduler } from "./server/services/watchdogService.ts";
 import { startLivingSupervisor, stopLivingSupervisor } from "./server/services/wasitLivingSupervisor.ts";
 
@@ -28,22 +31,11 @@ const IS_PROD =
   (!IS_DEV_RUNTIME && fs.existsSync(path.join(DIST_DIR, "index.html")));
 
 async function startServer() {
-  // Initialize persistent store lazily on server startup (never breaking builds!)
-  getStore();
-
-  const app = express();
-  app.set("trust proxy", 1);
-  app.disable("x-powered-by");
-  app.use(applyServerSecurityHeaders);
-  app.use(express.json({ limit: "50mb" }));
-  app.use(express.urlencoded({ extended: true, limit: "50mb" }));
+  const app = await getInitializedApp();
 
   // Serve PDF.js CMaps & Standard Fonts locally for sharp Arabic/Latin PDF canvas rendering
   app.use("/pdfjs/cmaps", express.static(path.resolve(process.cwd(), "node_modules/pdfjs-dist/cmaps")));
   app.use("/pdfjs/standard_fonts", express.static(path.resolve(process.cwd(), "node_modules/pdfjs-dist/standard_fonts")));
-
-  // Mount full ESNAD 2 API
-  app.use("/api", createApiRouter());
 
   if (!IS_PROD) {
     // Serve a clean WebSocket-free /@vite/client module when HMR is disabled
@@ -119,10 +111,18 @@ export const ErrorOverlay = class {};
     );
   });
 
-  const gracefulShutdown = (signal: string) => {
+  const gracefulShutdown = async (signal: string) => {
     console.log(`[ESNAD 2] ${signal} received, shutting down gracefully...`);
     stopLivingSupervisor();
     stopWatchdogScheduler();
+    if (isPostgresConfigured()) {
+      try {
+        await flushPostgresSave();
+        await closePostgresPool();
+      } catch {
+        // ignore shutdown flush errors
+      }
+    }
     httpServer.close(() => {
       process.exit(0);
     });

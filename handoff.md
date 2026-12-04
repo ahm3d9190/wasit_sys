@@ -1,3 +1,47 @@
+# Session Handoff — WASIT ERP Manager Login Fix, Arabic/Symbols/Digits Auth, Dev Accounts Manager & Developer AI Assistant
+- **Date:** 2026-12-04
+- **Status:** COMPLETED & VERIFIED (`exit code 0` across all gates)
+- **Verification Gates:**
+  - `npm run lint` (`tsc --noEmit`): exit 0
+  - `npm run build` (`vite build`, 2091 modules): exit 0
+  - `npx tsx scripts/verify-dev-and-auth.ts`: 6/6 PASS (exit 0)
+  - `npx tsx scripts/verify-phase10-production.ts`: 16/16 PASS (exit 0)
+  - `npx tsx scripts/verify-master-overhaul.ts`: 6/6 PASS (exit 0)
+  - `npx tsx scripts/verify-phase13.ts`: 10/10 PASS (exit 0)
+  - `npx tsx scripts/verify-whatsapp-ops.ts`: 14/14 PASS (exit 0)
+  - `npx tsx scripts/verify-living-bot.ts`: 14/14 PASS (exit 0)
+  - `graphify update .`: exit 0 (4147 nodes, 17694 edges, 148 communities)
+- **Key Deliverables:**
+  1. **Module 1 — Manager Login Fix & Full Arabic/Symbols/Digits Support:**
+     - `server/routes/auth.routes.ts` (`POST /api/auth/login`, `/auth/reset-password`, `/auth/activate`): multi-identifier lookup (email, Arabic/English `username`, `fullName`, normalized Saudi/international `phone` with `٠-٩` → `0-9`), `normalizePasswordInput` preserving Arabic letters & symbols, and clear diagnostic Arabic error messages (`ACCOUNT_NOT_FOUND`, `ACCOUNT_INACTIVE`, `INVALID_PASSWORD`) with audit logging.
+     - `server/security.ts`: `hashPasswordSync` & `verifyPasswordSync` normalize Arabic/Persian digits (`٠-٩` / `۰-۹` → `0-9`) consistently with backward compatibility.
+     - `server/store.ts`: `ensureManagerAccountIntegrity()` repairs missing/corrupted `OWNER` / `GENERAL_MANAGER` hashes or deactivated owner status at boot without overwriting valid credentials; added `username` to `InternalUser`/`PublicUser` and `devCredentialVault` AES-256-GCM vault helpers (`setDevVaultPassword`, `getDevVaultPassword`).
+     - Frontend: `src/views/AuthView.tsx` (`type="text"`, `dir="auto"`), `src/components/FirstTimeOfficeSetupWizard.tsx`, `src/components/ForgotPasswordModal.tsx` updated for full Arabic/symbol/digit support.
+  2. **Module 2 — Developer Console System Accounts Manager («إدارة حسابات النظام»):**
+     - `server/devConsole.ts`: added `GET /api/dev/accounts`, `POST /api/dev/accounts/:userId/reveal-password`, `POST /api/dev/accounts/:userId/set-password`, `POST /api/dev/accounts`, `PATCH /api/dev/accounts/:userId/status` with AES-256-GCM vault persistence, audit logging, and real-time SSE `broadcastDataChange`.
+     - `src/dev-console/DevAccountsPanel.tsx` & `src/dev-console/DevConsoleApp.tsx`: live directory, 1-click reveal/copy password, instant password change modal, and full account creation form.
+  3. **Module 3 — Embedded Unrestricted Developer AI Assistant («مساعد المطور الشامل»):**
+     - `server/services/wasitDeveloperBotTools.ts`: 5 specialized engineering tools (`inspect_system_diagnostics`, `analyze_account_and_rbac_issues`, `inspect_and_patch_store_records`, `analyze_codebase_and_logs`, `run_system_health_repair`).
+     - `server/ai/rbacPolicy.ts` & `server/services/wasitBotEngine.ts` & `server/services/wasitBotActionRegistry.ts`: `isDeveloperGodMode` unrestricted authority & routing.
+     - `server/devConsole.ts` (`GET /api/dev/ai/tools`, `POST /api/dev/ai/chat`) & `src/dev-console/DevAiAssistantPanel.tsx`: supports `OFFLINE_LOCAL` and `CUSTOM_MULTI_MODEL` modes with quick engineering chips and tool execution traces.
+
+---
+
+# Session Handoff — WASIT ERP Phase 10 (PostgreSQL, Production Reset, 7-Domain Security & Custom AI Endpoint)
+- **Date:** 2026-12-03
+- **Status:** COMPLETED & VERIFIED (Phase 10 + Space-Z `glm-5.3-flash` Custom AI Endpoint)
+- **Previous Milestone:** Phase 9 (`READY_FOR_GOVERNED_SINGLE_PROCESS_PRODUCTION`)
+- **Target Milestone:** `READY_FOR_FULL_PRODUCTION` (when `DATABASE_URL` is configured) / `READY_WITH_RESTRICTIONS` in local `.env.local` without `DATABASE_URL`
+- **Key Phase 10 Deliverables:**
+  1. **PostgreSQL Persistence Layer (`server/db/`):** `postgresPool.ts`, `migrations.ts` (77 tables + `schema_migrations`), `postgresPersistence.ts` (parameterized SQL + `assertAllowedTable`), `storageHealth.ts` (`initializeStorageBackend()`, `getStorageHealthReport()`), and `GET /api/system/storage-health` (`server/routes/system.routes.ts`, OWNER & GENERAL_MANAGER only). Strict backend selection: fails clearly if `DATABASE_URL` is unreachable without silent JSON fallback; uses `storage/esnad2_state.json + WAL` when `DATABASE_URL` is absent.
+  2. **Safe Production Reset & Clean Initializer (`scripts/reset-production-clean.ts`):** `--dry-run`, `--confirm-clean-production`, `--include-postgres` (requires `WASIT_ALLOW_PG_CLEAN=true`), backup-first with SHA-256 `manifest.json`, conservative test-data classification (preserves ambiguous records), OWNER & 7-role `ROLE_DEFAULT_PERMISSIONS` preservation, 5 finance tags, `OBSERVE_ONLY` AI pilot mode.
+  3. **7-Domain Security Hardening (`SECURITY_AUDIT_REPORT.md`):** Strict CORS (`applyStrictCorsPolicy`), `systemFrozen` `423 Locked` on non-Owner login/REST/SSE, `countryScope` candidate document IDOR guard, Excel formula injection neutralization (`=`, `+`, `-`, `@` preserving negative numbers), WhatsApp attachment MIME validation, print `escapeHtml`, prompt-injection firewall.
+  4. **Custom OpenAI-Compatible AI Integration:** Added `customBaseUrl` to `AiSettingsStored`/`AiSettingsPublic`, `resolveOpenAiCompatibleEndpoint` in `server/ai/providerAdapter.ts`, `wasitMultiModelOrchestrator.ts` default OpenAI endpoint/model (`glm-5.3-flash` + Space-Z `/v1` in `.env.local`), and `AiSettingsModal.tsx` Custom API Base URL input.
+  5. **Deployment & Verification:** `PRODUCTION_DEPLOYMENT_GUIDE.md` and `scripts/verify-phase10-production.ts` (16/16 checks).
+- **Remaining Limitations:** Local workspace `.env.local` runs without `DATABASE_URL` (`LOCAL_JSON_WAL`); Space-Z preview endpoint returned HTTP 429 rate-limit during live probe.
+
+---
+
 # Session Handoff — WASIT ERP Master System-Wide Engineering Overhaul (14 Upgrades)
 - **Date:** 2026-12-02
 - **Status:** COMPLETED & VERIFIED

@@ -2279,6 +2279,22 @@ export async function downloadPdfFromPrintHtml(html: string, fileName: string): 
   const logoDataUri = await getLogoDataUri();
   const parser = new DOMParser();
   const parsedDoc = parser.parseFromString(html, "text/html");
+  // Sanitize parsed print DOM before mounting into host element
+  parsedDoc.querySelectorAll("script, iframe, object, embed, form, base, meta").forEach((el) => el.remove());
+  parsedDoc.querySelectorAll("*").forEach((el) => {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      const val = attr.value.trim().toLowerCase();
+      if (name.startsWith("on")) {
+        el.removeAttribute(attr.name);
+      } else if (
+        (name === "href" || name === "src" || name === "xlink:href") &&
+        (val.startsWith("javascript:") || val.startsWith("vbscript:") || val.startsWith("data:text/html"))
+      ) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  });
   const dir = parsedDoc.documentElement.getAttribute("dir") || parsedDoc.body.getAttribute("dir") || "rtl";
   const styleText = Array.from(parsedDoc.querySelectorAll("style"))
     .map((s) => s.textContent || "")

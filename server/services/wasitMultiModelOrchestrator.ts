@@ -12,7 +12,7 @@ import { getStore, saveStore } from "../store.ts";
 
 const PROVIDER_DEFAULT_MODELS: Record<BotProviderId, string> = {
   gemini: "gemini-2.5-flash",
-  openai: "gpt-4o-mini",
+  openai: process.env.CUSTOM_AI_MODEL || "glm-5.3-flash",
   anthropic: "claude-3-5-haiku-latest",
   deepseek: "deepseek-chat",
   openrouter: "openai/gpt-4o-mini",
@@ -27,11 +27,19 @@ const PROVIDER_URLS: Partial<Record<BotProviderId, string>> = {
 };
 
 export function createDefaultBotEngineConfig(): BotEngineConfig {
+  const defaultCustomBaseUrl =
+    process.env.CUSTOM_AI_BASE_URL ||
+    "https://preview-chat-f99f80f9-8ca6-4172-a8ef-bd52ea79af7c.space-z.ai/v1";
   const mk = (provider: BotProviderId, enabled: boolean): BotProviderEndpointConfig => ({
     provider,
     enabled,
     model: PROVIDER_DEFAULT_MODELS[provider],
-    baseUrl: provider === "ollama" ? "http://127.0.0.1:11434" : null,
+    baseUrl:
+      provider === "ollama"
+        ? "http://127.0.0.1:11434"
+        : provider === "openai"
+        ? defaultCustomBaseUrl
+        : null,
     encryptedApiKey: null,
     timeoutMs: 25_000,
   });
@@ -39,15 +47,15 @@ export function createDefaultBotEngineConfig(): BotEngineConfig {
   return {
     engineMode: "OFFLINE_LOCAL",
     routingStrategy: "FAILOVER",
-    primaryProvider: "gemini",
-    backupProviders: ["openai", "ollama"],
+    primaryProvider: "openai",
+    backupProviders: ["gemini", "ollama"],
     ollamaBaseUrl: "http://127.0.0.1:11434",
     ollamaModel: "qwen2.5:7b",
     maxRetries: 1,
     defaultTimeoutMs: 25_000,
     providers: {
       gemini: mk("gemini", true),
-      openai: mk("openai", false),
+      openai: mk("openai", true),
       anthropic: mk("anthropic", false),
       deepseek: mk("deepseek", false),
       openrouter: mk("openrouter", false),
@@ -218,7 +226,9 @@ function resolveProviderApiKey(provider: BotProviderId): string | null {
     }
   }
   if (provider === "gemini") return process.env.GEMINI_API_KEY?.trim() || null;
-  if (provider === "openai") return process.env.OPENAI_API_KEY?.trim() || null;
+  if (provider === "openai") {
+    return process.env.CUSTOM_AI_API_KEY?.trim() || process.env.OPENAI_API_KEY?.trim() || null;
+  }
   if (provider === "anthropic") return process.env.ANTHROPIC_API_KEY?.trim() || null;
   if (provider === "deepseek") return process.env.DEEPSEEK_API_KEY?.trim() || null;
   if (provider === "openrouter") return process.env.OPENROUTER_API_KEY?.trim() || null;
@@ -331,7 +341,12 @@ export async function callConfiguredProviderText(params: {
   }
 
   // OpenAI, DeepSeek, OpenRouter (OpenAI-compatible)
-  const url = PROVIDER_URLS[params.provider];
+  const rawBaseUrl = ep?.baseUrl?.trim();
+  const url = rawBaseUrl
+    ? rawBaseUrl.replace(/\/+$/, "").endsWith("/chat/completions")
+      ? rawBaseUrl.replace(/\/+$/, "")
+      : `${rawBaseUrl.replace(/\/+$/, "")}/chat/completions`
+    : PROVIDER_URLS[params.provider];
   if (!url) throw new Error(`Unsupported provider: ${params.provider}`);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -524,5 +539,83 @@ export async function testBotProviderEndpoint(provider: BotProviderId): Promise<
       messageAr: `تعذر الاتصال بمزود (${provider}): ${(err as Error)?.message || "خطأ غير معروف"}`,
     };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 9: Capability-Aware Model Routing
+// ---------------------------------------------------------------------------
+
+export type RequiredModelCapability =
+  | "toolCalling"
+  | "structuredJson"
+  | "vision"
+  | "reasoning"
+  | "longContext";
+
+const CAPABILITY_MATRIX: Array<{
+  model: string;
+  provider: BotProviderId | "local";
+  toolCalling: boolean;
+  structuredJson: boolean;
+  vision: boolean;
+  reasoning: boolean;
+  longContext: boolean;
+}> = [
+  { model: "gemini-4-hydrogen", provider: "gemini", toolCalling: true, structuredJson: true, vision: true, reasoning: true, longContext: true },
+  { model: "gemini-2.5-pro", provider: "gemini", toolCalling: true, structuredJson: true, vision: true, reasoning: true, longContext: true },
+  { model: "gemini-2.5-flash", provider: "gemini", toolCalling: true, structuredJson: true, vision: true, reasoning: false, longContext: true },
+  { model: "gemini-3.1-flash-lite", provider: "gemini", toolCalling: true, structuredJson: true, vision: false, reasoning: false, longContext: true },
+  { model: "gpt-4o", provider: "openai", toolCalling: true, structuredJson: true, vision: true, reasoning: true, longContext: true },
+  { model: "gpt-4o-mini", provider: "openai", toolCalling: true, structuredJson: true, vision: true, reasoning: false, longContext: true },
+  { model: "claude-sonnet-4", provider: "anthropic", toolCalling: true, structuredJson: true, vision: true, reasoning: true, longContext: true },
+  { model: "deepseek-chat", provider: "deepseek", toolCalling: true, structuredJson: true, vision: false, reasoning: true, longContext: true },
+  { model: "qwen2.5:14b", provider: "ollama", toolCalling: false, structuredJson: true, vision: false, reasoning: false, longContext: false },
+  { model: "wasit-offline-local", provider: "local", toolCalling: true, structuredJson: true, vision: false, reasoning: false, longContext: false },
+];
+
+export function selectCapabilityCompatibleModel(params: {
+  requestedModel: string;
+  requiredCapabilities: RequiredModelCapability[];
+}): {
+  compatible: boolean;
+  selectedModel: string;
+  fallbackUsed: boolean;
+  reason: string;
+} {
+  const entry = CAPABILITY_MATRIX.find((m) => m.model === params.requestedModel);
+  if (entry) {
+    const missing = params.requiredCapabilities.filter((cap) => !entry[cap]);
+    if (missing.length === 0) {
+      return {
+        compatible: true,
+        selectedModel: entry.model,
+        fallbackUsed: false,
+        reason: "REQUESTED_MODEL_COMPATIBLE",
+      };
+    }
+    const candidate = CAPABILITY_MATRIX.find((m) =>
+      params.requiredCapabilities.every((cap) => m[cap])
+    );
+    if (candidate) {
+      return {
+        compatible: true,
+        selectedModel: candidate.model,
+        fallbackUsed: true,
+        reason: `FALLBACK_FOR_MISSING_CAPABILITIES:${missing.join(",")}`,
+      };
+    }
+    return {
+      compatible: false,
+      selectedModel: params.requestedModel,
+      fallbackUsed: false,
+      reason: `NO_MODEL_SUPPORTS:${missing.join(",")}`,
+    };
+  }
+  return {
+    compatible: false,
+    selectedModel: params.requestedModel,
+    fallbackUsed: false,
+    reason: `UNKNOWN_MODEL:${params.requestedModel}`,
+  };
 }
 

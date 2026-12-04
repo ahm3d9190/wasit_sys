@@ -509,6 +509,10 @@ export function registerDocumentRoutes(router: express.Router): void {
         }
       } else if (doc.entityType === "CANDIDATE") {
         assertPerm(req.auth!, ["candidates:manage"]);
+        const targetCand = store.candidates.find((c) => c.id === doc.entityId);
+        if (targetCand && !isCandidateInCountryScope(targetCand, req.auth!)) {
+          throw new AuthorizationError("هذا المستند خارج النطاق الجغرافي المصرح لحسابك");
+        }
       } else if (doc.entityType === "CUSTOMER") {
         assertPerm(req.auth!, ["customers:manage"]);
       } else if (doc.entityType === "PROCEDURE_HANDOVER") {

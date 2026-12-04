@@ -31,6 +31,7 @@ import {
 } from "../ui.tsx";
 import {
   DEFAULT_BRANDING_CONTENT,
+  DEFAULT_BRANDING_CONTENT_EN,
   type BrandingCardIconKey,
   type BrandingContentSettings,
   type OfficeProfile,
@@ -64,21 +65,72 @@ export function resolveBrandingIcon(
   return found ? found.Icon : ClipboardList;
 }
 
-export function resolveBrandingContent(office: OfficeProfile | null): BrandingContentSettings {
+export function resolveBrandingContent(
+  office: OfficeProfile | null,
+  lang: "ar" | "en" = "ar"
+): BrandingContentSettings {
   const saved = office?.settings?.brandingContent;
+  const fallback = lang === "en" ? DEFAULT_BRANDING_CONTENT_EN : DEFAULT_BRANDING_CONTENT;
+  const pick = (val: string | undefined, arDef: string, enDef: string): string => {
+    const clean = (val || "").trim();
+    if (!clean) return lang === "en" ? enDef : arDef;
+    if (lang === "en" && clean === arDef.trim()) return enDef;
+    return clean;
+  };
   const savedCards =
     Array.isArray(saved?.welcomeCards) && saved.welcomeCards.length === 4
       ? saved.welcomeCards
-      : DEFAULT_BRANDING_CONTENT.welcomeCards;
+      : fallback.welcomeCards;
   return {
-    ...DEFAULT_BRANDING_CONTENT,
-    ...(saved || {}),
-    welcomeCards: savedCards.map((c, idx) => ({
-      id: c.id || DEFAULT_BRANDING_CONTENT.welcomeCards[idx]?.id || `card-${idx + 1}`,
-      title: c.title || DEFAULT_BRANDING_CONTENT.welcomeCards[idx]?.title || "",
-      description: c.description || DEFAULT_BRANDING_CONTENT.welcomeCards[idx]?.description || "",
-      icon: c.icon || DEFAULT_BRANDING_CONTENT.welcomeCards[idx]?.icon || "clipboard",
-    })),
+    welcomeHeadingPrimary: pick(
+      saved?.welcomeHeadingPrimary,
+      DEFAULT_BRANDING_CONTENT.welcomeHeadingPrimary,
+      DEFAULT_BRANDING_CONTENT_EN.welcomeHeadingPrimary
+    ),
+    welcomeHeadingAccent:
+      lang === "en" && (!saved?.welcomeHeadingAccent || saved.welcomeHeadingAccent.trim() === DEFAULT_BRANDING_CONTENT.welcomeHeadingAccent)
+        ? office?.nameEn || DEFAULT_BRANDING_CONTENT_EN.welcomeHeadingAccent
+        : pick(
+            saved?.welcomeHeadingAccent,
+            DEFAULT_BRANDING_CONTENT.welcomeHeadingAccent,
+            DEFAULT_BRANDING_CONTENT_EN.welcomeHeadingAccent
+          ),
+    welcomeSubtitle: pick(
+      saved?.welcomeSubtitle,
+      DEFAULT_BRANDING_CONTENT.welcomeSubtitle,
+      DEFAULT_BRANDING_CONTENT_EN.welcomeSubtitle
+    ),
+    welcomeCtaLabel: pick(
+      saved?.welcomeCtaLabel,
+      DEFAULT_BRANDING_CONTENT.welcomeCtaLabel,
+      DEFAULT_BRANDING_CONTENT_EN.welcomeCtaLabel
+    ),
+    welcomeCards: savedCards.map((c, idx) => {
+      const arCard = DEFAULT_BRANDING_CONTENT.welcomeCards[idx];
+      const enCard = DEFAULT_BRANDING_CONTENT_EN.welcomeCards[idx];
+      return {
+        id: c.id || fallback.welcomeCards[idx]?.id || `card-${idx + 1}`,
+        title: pick(c.title, arCard?.title || "", enCard?.title || ""),
+        description: pick(c.description, arCard?.description || "", enCard?.description || ""),
+        icon: c.icon || fallback.welcomeCards[idx]?.icon || "clipboard",
+      };
+    }),
+    loginTitle: pick(saved?.loginTitle, DEFAULT_BRANDING_CONTENT.loginTitle, DEFAULT_BRANDING_CONTENT_EN.loginTitle),
+    loginSubtitle: pick(
+      saved?.loginSubtitle,
+      DEFAULT_BRANDING_CONTENT.loginSubtitle,
+      DEFAULT_BRANDING_CONTENT_EN.loginSubtitle
+    ),
+    loginButtonLabel: pick(
+      saved?.loginButtonLabel,
+      DEFAULT_BRANDING_CONTENT.loginButtonLabel,
+      DEFAULT_BRANDING_CONTENT_EN.loginButtonLabel
+    ),
+    loginSecurityNote: pick(
+      saved?.loginSecurityNote,
+      DEFAULT_BRANDING_CONTENT.loginSecurityNote,
+      DEFAULT_BRANDING_CONTENT_EN.loginSecurityNote
+    ),
   };
 }
 

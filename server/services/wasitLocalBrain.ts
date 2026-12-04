@@ -36,6 +36,13 @@ export interface PlannedActionStep {
   args: Record<string, unknown>;
 }
 
+export interface MissingSlotField {
+  key: string;
+  labelAr: string;
+  labelEn: string;
+  type: "phone" | "amount" | "text";
+}
+
 export interface BrainExecutionPlan {
   planId: string;
   normalizedText: string;
@@ -45,6 +52,7 @@ export interface BrainExecutionPlan {
   overallRiskTier: BotRiskTier;
   requiresConfirmation: boolean;
   ambiguityReasonAr?: string | null;
+  missingSlots?: MissingSlotField[];
   steps: PlannedActionStep[];
 }
 
@@ -204,7 +212,7 @@ function classifyClause(
   const stepKey = `step-${order}`;
   const prevDep = order > 1 ? [`step-${order - 1}`] : [];
 
-  if (/(فاتور|فواتير|متاخر.*دفع|مديون|تحصيل|مالية)/.test(clauseNorm) && /(اعرض|جلب|بحث|كم|ما|حدد)/.test(clauseNorm)) {
+  if (/(فاتور|فواتير|متاخر.*دفع|مديون|تحصيل|مالية|overdue_invoices|invoice)/.test(clauseNorm) && /(اعرض|جلب|بحث|كم|ما|حدد|list|show)/.test(clauseNorm)) {
     return {
       stepKey,
       order,
@@ -295,7 +303,7 @@ function classifyClause(
     };
   }
 
-  if (/(عميل|عملاء|شركه)/.test(clauseNorm)) {
+  if (/(عميل|عملاء|شركه|clients|customer)/.test(clauseNorm)) {
     return {
       stepKey,
       order,
@@ -338,6 +346,86 @@ export function planOperationalCommand(
     if (step) steps.push(step);
   }
 
+  // Consult skills distilled from external models using weighted token-overlap similarity
+  if (steps.length === 0 || (steps.length === 1 && clauses.length === 1)) {
+    try {
+      const store = getStore();
+      const queryTokens = new Set(
+        normalizedText
+          .split(/\s+/)
+          .map((t) => t.trim())
+          .filter((t) => t.length >= 2)
+      );
+      let bestSkill: NonNullable<typeof store.botLearnedSkills>[number] | undefined;
+      let bestScore = 0;
+
+      for (const sk of store.botLearnedSkills || []) {
+        if (sk.status !== "ACTIVE" || sk.toolSequence.length === 0) continue;
+        for (const variant of sk.expressionVariants || []) {
+          if (variant === normalizedText || (variant.length >= 12 && normalizedText.includes(variant))) {
+            bestSkill = sk;
+            bestScore = 1;
+            break;
+          }
+          const vTokens = new Set(
+            variant
+              .split(/\s+/)
+              .map((t) => t.trim())
+              .filter((t) => t.length >= 2)
+          );
+          if (vTokens.size === 0 || queryTokens.size === 0) continue;
+          let intersection = 0;
+          for (const qt of queryTokens) {
+            if (vTokens.has(qt)) intersection += 1;
+          }
+          const union = queryTokens.size + vTokens.size - intersection;
+          const jaccard = union > 0 ? intersection / union : 0;
+          if (jaccard > bestScore) {
+            bestScore = jaccard;
+            bestSkill = sk;
+          }
+        }
+        if (bestScore === 1) break;
+      }
+
+      if (bestSkill && bestScore >= 0.45 && bestSkill.toolSequence.length > steps.length) {
+        steps.length = 0;
+        bestSkill.toolSequence.forEach((toolName, idx) => {
+          steps.push({
+            stepKey: `step-${idx + 1}`,
+            order: idx + 1,
+            intent: bestSkill!.normalizedIntent,
+            toolName,
+            labelAr: `مهارة متعلّمة محلياً: ${toolName}`,
+            requiredPermissions: bestSkill!.requiredPermissions || [],
+            preconditions: ["user_authenticated"],
+            dependencies: idx > 0 ? [`step-${idx}`] : [],
+            riskTier: bestSkill!.riskLevel === 2 ? "TIER_3" : bestSkill!.riskLevel === 1 ? "TIER_2" : "TIER_1",
+            expectedOutcomeAr: "تنفيذ الإجراء المكتسب محلياً بدون نموذج خارجي",
+            failureStrategy: "CONTINUE_WITH_WARNING",
+            args: { learnedSkillId: bestSkill!.id, keywords: entities.fuzzyKeywords, matchScore: Number(bestScore.toFixed(2)) },
+          });
+        });
+      }
+    } catch {
+      // Ignore if store not hydrated
+    }
+  }
+
+  const missingSlots: MissingSlotField[] = [];
+  if (
+    steps.some((s) => s.intent === "SEND_WHATSAPP_REMINDER") &&
+    entities.phones.length === 0 &&
+    entities.identifiers.length === 0
+  ) {
+    missingSlots.push({
+      key: "phone",
+      labelAr: "رقم الجوال أو كود العميل",
+      labelEn: "Phone number or Client code",
+      type: "phone",
+    });
+  }
+
   const highestRisk: BotRiskTier = steps.some((s) => s.riskTier === "TIER_3")
     ? "TIER_3"
     : steps.some((s) => s.riskTier === "TIER_2")
@@ -361,6 +449,7 @@ export function planOperationalCommand(
     ambiguityReasonAr: hasAmbiguousHighRisk
       ? "الأمر يتضمن إجراءً عالي الحساسية دون تحديد رقم مرجعي أو جهة مستهدفة صريحة — يرجى التأكيد أو تحديد الكود."
       : null,
+    missingSlots: missingSlots.length > 0 ? missingSlots : undefined,
     steps,
   };
 }

@@ -227,14 +227,38 @@ export type AiResponseMode =
   | "local_only"
   | "policy_refusal";
 
+export type AiResponseTone = "formal" | "balanced" | "concise";
+export type AiResponseVerbosity = "short" | "medium" | "detailed";
+export type AiLanguagePreference = "auto" | "ar" | "en";
+
+export interface AiModelCapabilityInfo {
+  model: string;
+  provider: "gemini" | "openai" | "openrouter" | "anthropic" | "deepseek" | "ollama" | "local_only";
+  labelAr: string;
+  labelEn: string;
+  text: boolean;
+  arabicQuality: "high" | "medium";
+  structuredJson: boolean;
+  toolCalling: boolean;
+  longContext: boolean;
+  vision: boolean;
+  reasoning: boolean;
+  streaming: boolean;
+}
+
 export interface AiSettingsPublic {
   operationMode: AiOperationMode;
   activeModel: string;
+  customBaseUrl?: string | null;
   hasApiKey: boolean;
   maskedApiKey: string | null;
   hasServerEnvGeminiKey: boolean;
   dailyMessageLimit: number;
   customKbEnabled: boolean;
+  customInstructions?: string;
+  responseTone?: AiResponseTone;
+  responseVerbosity?: AiResponseVerbosity;
+  languagePreference?: AiLanguagePreference;
   updatedAt: string | null;
   updatedByName: string | null;
 }
@@ -242,9 +266,14 @@ export interface AiSettingsPublic {
 export interface AiSettingsStored {
   operationMode: AiOperationMode;
   activeModel: string;
+  customBaseUrl?: string | null;
   encryptedApiKey: string | null;
   dailyMessageLimit: number;
   customKbEnabled: boolean;
+  customInstructions?: string;
+  responseTone?: AiResponseTone;
+  responseVerbosity?: AiResponseVerbosity;
+  languagePreference?: AiLanguagePreference;
   updatedAt: string | null;
   updatedByUserId: string | null;
   updatedByName: string | null;
@@ -338,6 +367,7 @@ export interface AiUsageSummary {
   userDailyTokens: number;
   activeModel: string;
   operationMode?: AiOperationMode;
+  engineMode?: "OFFLINE_LOCAL" | "CUSTOM_MULTI_MODEL";
   canManageSettings?: boolean;
   canSendToReports?: boolean;
   assignedCountry?: string | null;

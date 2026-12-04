@@ -36,6 +36,7 @@ import {
   PanelLeftOpen,
   MoreHorizontal,
   Smartphone,
+  Eye,
 } from "lucide-react";
 import { ApiError, apiRequest, clearClientAuthTokens, setAuthTokens, setCsrfToken, subscribeDataMutations } from "./lib/api.ts";
 import { startRealtimeSync, stopRealtimeSync } from "./lib/realtimeSync.ts";
@@ -129,11 +130,6 @@ const RecycleBinView = lazy(() =>
 );
 const AiAssistantDrawer = lazy(() =>
   import("./components/ai/AiAssistantDrawer.tsx").then((m) => ({ default: m.AiAssistantDrawer }))
-);
-const BotFloatingLivingWidget = lazy(() =>
-  import("./components/ai/BotFloatingLivingWidget.tsx").then((m) => ({
-    default: m.BotFloatingLivingWidget,
-  }))
 );
 const FirstTimeOfficeSetupWizard = lazy(() =>
   import("./components/FirstTimeOfficeSetupWizard.tsx").then((m) => ({
@@ -1531,7 +1527,7 @@ function AppShell() {
                     onBlur={() => setRailTooltip(null)}
                     aria-label={labelText}
                     aria-current={isActive ? "page" : undefined}
-                    className={`w-11 h-11 mx-auto flex items-center justify-center rounded-xl transition-all duration-200 cursor-pointer relative ${
+                    className={`wasit-sidebar-nav-item w-11 h-11 mx-auto flex items-center justify-center rounded-xl transition-all duration-200 cursor-pointer relative ${
                       isActive
                         ? "bg-[#0F766E] text-white shadow-md ring-1 ring-[#C9A227]/50"
                         : "text-slate-300 hover:bg-white/[0.08] hover:text-white"
@@ -1548,7 +1544,7 @@ function AppShell() {
                   type="button"
                   onClick={() => navigateSection(item.key)}
                   aria-current={isActive ? "page" : undefined}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13.5px] font-medium transition-all duration-200 cursor-pointer whitespace-nowrap relative ${
+                  className={`wasit-sidebar-nav-item w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13.5px] font-medium transition-all duration-200 cursor-pointer whitespace-nowrap relative ${
                     isActive
                       ? "bg-[#0F766E] text-white font-semibold shadow-sm ring-1 ring-[#C9A227]/40"
                       : "text-slate-300 hover:bg-white/[0.06] hover:text-white"
@@ -1599,6 +1595,7 @@ function AppShell() {
     <div className="h-screen w-full max-w-full bg-[#F8FAFC] flex overflow-hidden">
       {/* Desktop Dual-Mode Collapsible Sidebar (>= 1024px only; below 1024px uses fixed overlay drawer) */}
       <aside
+        data-wasit-sidebar="true"
         className={`hidden lg:block shrink-0 sticky top-0 h-screen overflow-y-auto z-30 transition-all duration-300 ease-in-out print:hidden no-print ${
           sidebarCollapsed ? "w-[76px]" : "w-[268px]"
         }`}
@@ -1697,20 +1694,55 @@ function AppShell() {
 
             <button
               type="button"
-              onClick={() => setAiOpen((prev) => !prev)}
-              className={`inline-flex items-center justify-center p-1.5 rounded-xl border transition-colors cursor-pointer shrink-0 ${
+              onClick={() => {
+                const policyDisabled =
+                  office?.settings?.assistantBotVisible === false ||
+                  runtimePolicy?.featureFlags?.aiAssistant === false;
+                if (floatingAiHidden && !policyDisabled) {
+                  handleFloatingAiHiddenChange(false);
+                  addToast("info", t("تمت استعادة المساعد العائم", "Floating assistant restored"));
+                } else {
+                  setAiOpen((prev) => !prev);
+                }
+              }}
+              data-testid="header-ai-btn"
+              className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-xl border transition-colors cursor-pointer shrink-0 motion-reduce:transition-none ${
                 aiOpen
                   ? "border-[#167D83] bg-[#17243A] text-white"
-                  : "border-[#167D83]/35 bg-[#F0F8F8] text-[#17243A] hover:border-[#167D83] hover:bg-[#E4F4F4]"
+                  : floatingAiHidden &&
+                      office?.settings?.assistantBotVisible !== false &&
+                      runtimePolicy?.featureFlags?.aiAssistant !== false
+                    ? "border-[#C9A227]/60 bg-[#FEF9E7] text-[#0F2933] hover:border-[#C9A227]"
+                    : "border-[#167D83]/35 bg-[#F0F8F8] text-[#17243A] hover:border-[#167D83] hover:bg-[#E4F4F4]"
               }`}
-              title={t("مساعد وسيط الذكي (Alt+A)", "WASIT AI Assistant (Alt+A)")}
-              aria-label={t("مساعد وسيط الذكي", "WASIT AI Assistant")}
+              title={
+                floatingAiHidden &&
+                office?.settings?.assistantBotVisible !== false &&
+                runtimePolicy?.featureFlags?.aiAssistant !== false
+                  ? t("إظهار المساعد العائم", "Restore floating assistant")
+                  : t("مساعد وسيط الذكي (Alt+A)", "WASIT AI Assistant (Alt+A)")
+              }
+              aria-label={
+                floatingAiHidden &&
+                office?.settings?.assistantBotVisible !== false &&
+                runtimePolicy?.featureFlags?.aiAssistant !== false
+                  ? t("إظهار المساعد العائم", "Restore floating assistant")
+                  : t("مساعد وسيط الذكي", "WASIT AI Assistant")
+              }
             >
               <WasitRobotAvatar
                 variant="badge"
                 alt={t("مساعد وسيط الذكي", "WASIT AI")}
                 className="w-5 h-5 shrink-0"
               />
+              {floatingAiHidden &&
+                office?.settings?.assistantBotVisible !== false &&
+                runtimePolicy?.featureFlags?.aiAssistant !== false && (
+                  <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-bold">
+                    <Eye className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                    <span>{t("إظهار المساعد", "Show AI")}</span>
+                  </span>
+                )}
             </button>
 
             {/* Icon-Only Keyboard Shortcuts Trigger + Windows 11 Glassmorphism Popover (Hidden on Mobile/Touch) */}
@@ -2369,7 +2401,7 @@ function AppShell() {
           <AiAssistantDrawer
             open={aiOpen}
             onOpenChange={setAiOpen}
-            floatingHidden={true}
+            floatingHidden={floatingAiHidden}
             floatingDisabledByPolicy={
               office?.settings?.assistantBotVisible === false ||
               runtimePolicy?.featureFlags?.aiAssistant === false
@@ -2389,21 +2421,7 @@ function AppShell() {
         </Suspense>
       </UserSafeBoundary>
 
-      <UserSafeBoundary scope="widget" sectionLabel="bot-floating-living-widget">
-        <Suspense fallback={null}>
-          <BotFloatingLivingWidget
-            visible={
-              !aiOpen &&
-              !floatingAiHidden &&
-              office?.settings?.assistantBotVisible !== false &&
-              runtimePolicy?.featureFlags?.aiAssistant !== false
-            }
-            isOffline={isOffline}
-            onOpenAssistant={() => setAiOpen(true)}
-            onNavigate={navigateSection}
-          />
-        </Suspense>
-      </UserSafeBoundary>
+      {/* Floating Robot Launcher is rendered inside AiAssistantDrawer via FloatingAiRobotLauncher (single unified instance) */}
 
       {globalSearchOpen && (
         <UserSafeBoundary scope="widget" sectionLabel="global-search">

@@ -52,7 +52,7 @@ export interface DevVaultRouterDeps {
   devLoginLimiter: BruteForceLimiter;
 }
 
-interface DevAuthedReq extends Request {
+export interface DevAuthedReq extends Request {
   devSession?: DevPortalSessionRecord;
 }
 
@@ -209,7 +209,7 @@ function recordVaultFailureAndMaybeFreeze(
  * Enforces BOTH Server Vault Key (`DEV_VAULT_SECRET` or hashed local Vault Key)
  * AND 6-digit RFC 6238 TOTP code, plus 3-strike 30-minute Intrusion Freeze.
  */
-function verifyZeroTrustVaultGate(
+export function verifyZeroTrustVaultGate(
   req: DevAuthedReq,
   res: Response,
   actionName: string

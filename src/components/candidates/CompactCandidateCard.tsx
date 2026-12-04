@@ -77,7 +77,7 @@ interface CompactCandidateCardProps {
 
 export function CompactCandidateCard({
   candidate,
-  documents,
+  documents = [],
   revealedPassport,
   rbac,
   lang,
@@ -470,8 +470,8 @@ export function CompactCandidateCard({
               </div>
 
               <div className="flex flex-wrap gap-1.5">
-                {candidate.skills.length > 0 ? (
-                  candidate.skills.map((sk, idx) => (
+                {(candidate.skills || []).length > 0 ? (
+                  (candidate.skills || []).map((sk, idx) => (
                     <span
                       key={idx}
                       className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-medium"

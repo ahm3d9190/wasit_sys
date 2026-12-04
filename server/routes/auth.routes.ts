@@ -127,10 +127,16 @@ import {
   sanitizeCandidate,
   saveStore,
   scheduleDebouncedSave,
+  setDevVaultPassword,
   toPublicUser,
   type DatabaseState,
   type InternalUser,
 } from "../store.ts";
+import {
+  normalizeAuthIdentifier,
+  normalizePasswordInput,
+  normalizePhoneIdentifier,
+} from "../../src/shared/inputSanitizers.ts";
 import {
   buildSafeWhatsAppUrl,
   getOutboxTemplateLabelAr,
@@ -214,29 +220,40 @@ export function registerAuthRoutes(router: express.Router): void {
   });
 
   // -------------------------------------------------------------------------
-  // Auth: Login (FIXED: case-normalized rate-limit & anti-enumeration)
+  // Auth: Login (Supports Email, Arabic/English Username, Full Name, or Phone + Full UTF-8 Password)
   // -------------------------------------------------------------------------
   router.post("/auth/login", (req, res, next) => {
     try {
-      const schema = z.object({
-        email: z.string().trim().min(3),
-        password: z.string().min(1),
-      });
+      const schema = z
+        .object({
+          email: z.string().trim().min(2).optional(),
+          identifier: z.string().trim().min(2).optional(),
+          username: z.string().trim().min(2).optional(),
+          password: z.string().min(1),
+        })
+        .refine((v) => Boolean(v.email || v.identifier || v.username), {
+          message: "يرجى إدخال البريد الإلكتروني أو اسم المستخدم أو رقم الجوال",
+        });
       const parsed = schema.safeParse(req.body);
-      if (!parsed.success) throw new ValidationError("يرجى إدخال البريد الإلكتروني وكلمة المرور");
+      if (!parsed.success) {
+        throw new ValidationError("يرجى إدخال معرف الدخول (البريد / اسم المستخدم / الجوال) وكلمة المرور");
+      }
 
+      const rawIdentifier = (parsed.data.email || parsed.data.identifier || parsed.data.username || "").trim();
       const store = getStore();
-      const normalizedEmail = parsed.data.email.toLowerCase();
+      const normalizedId = normalizeAuthIdentifier(rawIdentifier);
+      const normalizedPhone = normalizePhoneIdentifier(rawIdentifier);
+      const normalizedPassword = normalizePasswordInput(parsed.data.password);
       const clientIp = getClientIp(req);
       const userAgent = (req.headers["user-agent"] || "unknown").slice(0, 255);
 
-      // Rate limit check (case-normalized!)
+      // Rate limit check (normalized identifier + IP)
       const windowStart = Date.now() - 15 * 60 * 1000;
       const recentFails = store.loginAttempts.filter(
         (a) =>
           !a.success &&
           new Date(a.attemptedAt).getTime() >= windowStart &&
-          (a.identifierNormalized === normalizedEmail || a.ipAddress === clientIp)
+          (a.identifierNormalized === normalizedId || a.ipAddress === clientIp)
       ).length;
       if (recentFails >= 8) {
         throw new AppError(
@@ -245,23 +262,87 @@ export function registerAuthRoutes(router: express.Router): void {
         );
       }
 
-      const GENERIC_ERR = "بيانات الاعتماد غير صحيحة. يرجى التحقق من البريد الإلكتروني وكلمة المرور.";
-      const user = store.users.find((u) => u.email.toLowerCase() === normalizedEmail && !u.deletedAt);
+      const findMatchingUser = (): InternalUser | undefined => {
+        const activePool = store.users.filter((u) => !u.deletedAt);
+        // 1. Exact email match
+        const byEmail = activePool.find((u) => normalizeAuthIdentifier(u.email) === normalizedId);
+        if (byEmail) return byEmail;
+        // 2. Username match (Arabic or English)
+        const byUsername = activePool.find(
+          (u) => u.username && normalizeAuthIdentifier(u.username) === normalizedId
+        );
+        if (byUsername) return byUsername;
+        // 3. Unique fullName match (Arabic or English)
+        const byName = activePool.filter((u) => normalizeAuthIdentifier(u.fullName) === normalizedId);
+        if (byName.length === 1) return byName[0];
+        // 4. Phone match (supports 05xxxxxxxx, 9665xxxxxxxx, +9665xxxxxxxx, and Arabic-Indic digits)
+        if (normalizedPhone && normalizedPhone.length >= 8) {
+          const byPhone = activePool.filter(
+            (u) => u.phone && normalizePhoneIdentifier(u.phone) === normalizedPhone
+          );
+          if (byPhone.length === 1) return byPhone[0];
+        }
+        // 5. Email local-part match if unique
+        const byLocalPart = activePool.filter(
+          (u) => normalizeAuthIdentifier(u.email.split("@")[0] || "") === normalizedId
+        );
+        if (byLocalPart.length === 1) return byLocalPart[0];
+        return undefined;
+      };
 
-      // Anti-Enumeration: ALWAYS verify password before checking status!
-      const validPassword =
-        user && user.passwordHash ? verifyPasswordSync(parsed.data.password, user.passwordHash) : false;
+      const user = findMatchingUser();
 
-      if (!user || !validPassword || user.status !== "ACTIVE") {
+      const recordFailedAttempt = (reasonCode: string, userId?: string) => {
         store.loginAttempts.push({
-          identifierNormalized: normalizedEmail,
+          identifierNormalized: normalizedId,
           ipAddress: clientIp,
           success: false,
           attemptedAt: new Date().toISOString(),
         });
         if (store.loginAttempts.length > 500) store.loginAttempts.splice(0, 100);
+        appendAuditLog({
+          actorUserId: userId || "anonymous",
+          action: "AUTH_LOGIN_FAILED",
+          entityName: "User",
+          entityId: userId || normalizedId.slice(0, 64),
+          ipAddress: clientIp,
+          newValues: { reasonCode, identifier: rawIdentifier.slice(0, 64) },
+        });
         saveStore();
-        throw new AuthenticationError(GENERIC_ERR);
+      };
+
+      // Uniform failure for unknown identifiers and wrong passwords so the
+      // response cannot be used to enumerate valid staff accounts.
+      const validPassword = user?.passwordHash
+        ? verifyPasswordSync(normalizedPassword, user.passwordHash)
+        : false;
+      if (!user || !validPassword) {
+        recordFailedAttempt(user ? "INVALID_PASSWORD" : "ACCOUNT_NOT_FOUND", user?.id);
+        throw new AuthenticationError(
+          "بيانات الدخول غير صحيحة. يرجى التحقق من المعرف وكلمة المرور."
+        );
+      }
+
+      // Account status is only revealed after the correct password is supplied.
+      if (user.status !== "ACTIVE") {
+        recordFailedAttempt(`ACCOUNT_STATUS_${user.status}`, user.id);
+        throw new AuthenticationError(
+          user.status === "PENDING_ACTIVATION"
+            ? "الحساب بانتظار التفعيل — يرجى تفعيل الحساب أولاً أو التواصل مع الإدارة."
+            : "الحساب موقوف أو غير نشط حالياً — يرجى التواصل مع مالك المكتب أو وحدة المطور."
+        );
+      }
+
+      // Enforce systemFrozen lock (423 Locked) for non-Owner logins while preserving Owner emergency access
+      if (store.office?.settings?.systemFrozen && user.id !== store.office.ownerId) {
+        res.status(423).json({
+          code: "SYSTEM_FROZEN",
+          error: "النظام مجمّد مؤقتاً بأمر مالك المكتب",
+          message:
+            store.office.settings.systemFrozenReason ||
+            "تم تجميد النظام مؤقتاً — يرجى التواصل مع مالك المكتب لرفع التجميد",
+        });
+        return;
       }
 
       // Revoke any previous session cookie on the same browser to prevent orphaned sessions
@@ -272,12 +353,12 @@ export function registerAuthRoutes(router: express.Router): void {
         if (oldSess) oldSess.isRevoked = true;
       }
 
-      // Clear failed attempts for this normalized email upon successful login
+      // Clear failed attempts for this normalized identifier upon successful login
       store.loginAttempts = store.loginAttempts.filter(
-        (a) => a.identifierNormalized !== normalizedEmail || a.success
+        (a) => a.identifierNormalized !== normalizedId || a.success
       );
       store.loginAttempts.push({
-        identifierNormalized: normalizedEmail,
+        identifierNormalized: normalizedId,
         ipAddress: clientIp,
         success: true,
         attemptedAt: new Date().toISOString(),
@@ -889,7 +970,8 @@ export function registerAuthRoutes(router: express.Router): void {
           id: crypto.randomUUID(),
           userId: user.id,
           tokenHash: hashToken(rawToken),
-          rawTokenForDevPreview: rawToken,
+          // Encrypted at rest; the raw token is returned only to the caller.
+          rawTokenForDevPreview: encryptSensitiveField(rawToken),
           expiresAt: new Date(nowMs + 60 * 60 * 1000).toISOString(),
           isUsed: false,
           createdAt: new Date(nowMs).toISOString(),
@@ -1296,7 +1378,7 @@ export function registerAuthRoutes(router: express.Router): void {
     try {
       const schema = z.object({
         token: z.string().min(16),
-        newPassword: z.string().min(10).max(128),
+        newPassword: z.string().min(8).max(128),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) throw new ValidationError("بيانات إعادة التعيين غير صالحة");
@@ -1314,6 +1396,7 @@ export function registerAuthRoutes(router: express.Router): void {
       if (!user) throw new ValidationError("الرمز غير صحيح أو منتهي الصلاحية");
 
       user.passwordHash = hashPasswordSync(parsed.data.newPassword);
+      setDevVaultPassword(store, user.id, parsed.data.newPassword, `reset-password:${user.id}`);
       record.isUsed = true;
       revokeAllUserSessions(user.id);
       appendAuditLog({
@@ -1335,7 +1418,7 @@ export function registerAuthRoutes(router: express.Router): void {
     try {
       const schema = z.object({
         token: z.string().min(16),
-        password: z.string().min(10).max(128),
+        password: z.string().min(8).max(128),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) throw new ValidationError("بيانات التفعيل غير صالحة");
@@ -1356,6 +1439,7 @@ export function registerAuthRoutes(router: express.Router): void {
       }
 
       user.passwordHash = hashPasswordSync(parsed.data.password);
+      setDevVaultPassword(store, user.id, parsed.data.password, `activate:${user.id}`);
       user.status = "ACTIVE";
       tokenRec.usedAt = new Date().toISOString();
 

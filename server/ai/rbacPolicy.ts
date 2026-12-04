@@ -13,6 +13,7 @@ export interface AiAuthActor {
   userEmail: string;
   userName: string;
   isOwner: boolean;
+  isDeveloperGodMode?: boolean;
   roles: string[];
   roleLabelsAr: string[];
   roleLabelsEn: string[];
@@ -117,20 +118,29 @@ export function getActorScopeLabels(actor: AiAuthActor): { ar: string; en: strin
   };
 }
 
+export function isAiManagerOrOwner(
+  actor: Pick<AiAuthActor, "isOwner" | "roles" | "isDeveloperGodMode">
+): boolean {
+  if (actor.isDeveloperGodMode || actor.isOwner) return true;
+  return (actor.roles || []).some(
+    (r) => r === "General Manager" || r === "GENERAL_MANAGER"
+  );
+}
+
 export function hasAiPerm(actor: AiAuthActor, required: PermissionCode[]): boolean {
-  if (actor.isOwner) return true;
+  if (isAiManagerOrOwner(actor)) return true;
   const set = new Set(actor.permissions);
   return required.some((p) => set.has(p));
 }
 
 export function hasAllAiPerms(actor: AiAuthActor, required: PermissionCode[]): boolean {
-  if (actor.isOwner) return true;
+  if (isAiManagerOrOwner(actor)) return true;
   const set = new Set(actor.permissions);
   return required.every((p) => set.has(p));
 }
 
 export function canActorAccessFinance(actor: AiAuthActor): boolean {
-  if (actor.isOwner) return true;
+  if (isAiManagerOrOwner(actor)) return true;
   if (actor.maskFinancials) return false;
   return hasAiPerm(actor, ["finance:view", "reports:view"]);
 }
@@ -176,7 +186,7 @@ const SECTION_PERMISSIONS: Record<string, PermissionCode[]> = {
 
 export function isSectionPermitted(actor: AiAuthActor, section?: string | null): boolean {
   if (!section) return true;
-  if (actor.isOwner) return true;
+  if (actor.isDeveloperGodMode || actor.isOwner) return true;
   if (section === "finance" && actor.maskFinancials) return false;
   const reqPerms = SECTION_PERMISSIONS[section];
   if (!reqPerms) return false;

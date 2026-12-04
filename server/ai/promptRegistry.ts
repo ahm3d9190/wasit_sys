@@ -111,8 +111,12 @@ export function buildEsnadSystemInstruction(input: SystemPromptInput): string {
           .map((m) => (isAr ? `  * ${m.labelAr}` : `  * ${m.labelEn}`))
           .join("\n")
       : isAr
-        ? "  * العمليات المحظورة دائماً على المساعد الذكي (كشف أرقام الجوازات الكاملة، ذكر أسماء مكاتب الإرسال الخارجية، تغيير الأدوار، نقل الملكية، الحذف النهائي، الإرسال التلقائي للرسائل)."
-        : "  * Always-prohibited AI actions (full passport reveal, external CV agency names, role mutation, ownership transfer, permanent purge, auto-sending messages).";
+        ? "  * العمليات المحظورة دائماً على المساعد الذكي (كشف أرقام الجوازات الكاملة، ذكر أسماء مكاتب الإرسال الخارجية، تغيير الأدوار، نقل الملكية، الحذف النهائي)."
+        : "  * Always-prohibited AI actions (full passport reveal, external CV agency names, role mutation, ownership transfer, permanent purge).";
+
+  const activeExecutionNote = isAr
+    ? "وضع التنفيذ التشغيلي النشط: لديك صلاحية تنفيذ المهام الفعلية (إضافة، تعديل، نقل لسلة المهملات، إشعارات، وإرسال/جدولة واتساب) مباشرة عبر الأدوات المتاحة لك ضمن صلاحيات المستخدم الحالية — لا تعتذر بأنك للقراءة فقط عندما تكون الأداة متاحة."
+    : "Active Operational Mode: Execute authorized create/update/soft-delete/notification/WhatsApp tasks directly via your available tools within the caller's RBAC scope.";
 
   const refusalDirective = isAr
     ? `عند أي سؤال أو طلب يمس «النطاقات المقيدة» أو إجراء غير مصرّح به (بما في ذلك شرح خطوات إجراء إداري/مالي/تسليم خارج صلاحية المستخدم)، ارفض فوراً وبأدب باستخدام النص التالي حرفياً: «${STRICT_REFUSAL_AR}» دون ذكر أو تخمين أي أرقام أو سجلات أو خطوات خارج الصلاحية.`
@@ -135,6 +139,7 @@ export function buildEsnadSystemInstruction(input: SystemPromptInput): string {
   return [
     identityLine,
     personaLine,
+    activeExecutionNote,
     "",
     "### 1. STRICT SYSTEM LANGUAGE LOCK (NON-NEGOTIABLE)",
     ...strictLanguageRules,

@@ -786,3 +786,77 @@ export function evaluateLearningEffectiveness(
     byDomain,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Phase 9: Evaluation-Driven Learning Promotion & Rollback
+// ---------------------------------------------------------------------------
+
+export function evaluateAndPromotePattern(params: {
+  patternId: string;
+  evaluationSamples: LearningEvaluationSample[];
+  minPrecision?: number;
+  minF1?: number;
+  actorUserId: string;
+  isOwner: boolean;
+}): {
+  promoted: boolean;
+  pattern: BotLearnedPattern | null;
+  evaluation: LearningEvaluationReport;
+  reason: string;
+} {
+  const evaluation = evaluateLearningEffectiveness(params.evaluationSamples);
+  const minPrecision = params.minPrecision ?? 0.75;
+  const minF1 = params.minF1 ?? 0.7;
+  const store = getStore();
+  const pattern = (store.botLearnedPatterns || []).find((p) => p.id === params.patternId) || null;
+  if (!pattern) {
+    return { promoted: false, pattern: null, evaluation, reason: "PATTERN_NOT_FOUND" };
+  }
+  if (!params.isOwner) {
+    return { promoted: false, pattern, evaluation, reason: "OWNER_APPROVAL_REQUIRED" };
+  }
+  if (evaluation.sampleSize < 4 || evaluation.precision < minPrecision || evaluation.f1Score < minF1) {
+    return {
+      promoted: false,
+      pattern,
+      evaluation,
+      reason: `EVALUATION_THRESHOLD_NOT_MET (precision=${evaluation.precision}, f1=${evaluation.f1Score})`,
+    };
+  }
+  const prevStatus = pattern.status;
+  pattern.status = "APPROVED";
+  pattern.reviewedByUserId = params.actorUserId;
+  pattern.reviewedAt = new Date().toISOString();
+  (pattern as unknown as Record<string, unknown>).previousStatusBeforePromotion = prevStatus;
+  (pattern as unknown as Record<string, unknown>).lastEvaluationSummary = {
+    precision: evaluation.precision,
+    recall: evaluation.recall,
+    f1Score: evaluation.f1Score,
+    sampleSize: evaluation.sampleSize,
+  };
+  saveStore();
+  return { promoted: true, pattern, evaluation, reason: "PROMOTED_AFTER_EVALUATION" };
+}
+
+export function rollbackPromotedPattern(params: {
+  patternId: string;
+  actorUserId: string;
+  isOwner: boolean;
+  reason: string;
+}): { rolledBack: boolean; pattern: BotLearnedPattern | null; reason: string } {
+  if (!params.isOwner) {
+    return { rolledBack: false, pattern: null, reason: "OWNER_APPROVAL_REQUIRED" };
+  }
+  const store = getStore();
+  const pattern = (store.botLearnedPatterns || []).find((p) => p.id === params.patternId) || null;
+  if (!pattern) {
+    return { rolledBack: false, pattern: null, reason: "PATTERN_NOT_FOUND" };
+  }
+  const prev = (pattern as unknown as Record<string, unknown>).previousStatusBeforePromotion;
+  pattern.status = prev === "REJECTED" ? "REJECTED" : "PENDING_REVIEW";
+  pattern.reviewedByUserId = params.actorUserId;
+  pattern.reviewedAt = new Date().toISOString();
+  (pattern as unknown as Record<string, unknown>).rollbackReason = params.reason;
+  saveStore();
+  return { rolledBack: true, pattern, reason: "ROLLED_BACK" };
+}

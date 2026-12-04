@@ -371,14 +371,22 @@ export function BotControlCenterPanel({
   const [primaryDraft, setPrimaryDraft] = useState<string>("gemini");
   const [ollamaUrlDraft, setOllamaUrlDraft] = useState("http://127.0.0.1:11434");
 
+  const onToastRef = React.useRef(onToast);
+  const tRef = React.useRef(t);
+  onToastRef.current = onToast;
+  tRef.current = t;
+  const loadSeqRef = React.useRef(0);
+
   useEffect(() => {
     setSection(initialSection);
   }, [initialSection]);
 
   const loadData = useCallback(async () => {
+    const reqSeq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const res = await apiRequest<ControlCenterPayload>("/bot/control-center");
+      if (reqSeq !== loadSeqRef.current) return;
       setData(res);
       if (res.awareness && res.incidents) {
         setIntelOverview({ awareness: res.awareness, incidents: res.incidents });
@@ -398,11 +406,14 @@ export function BotControlCenterPanel({
         setEnabledDrafts(en);
       }
     } catch (err) {
-      onToast?.("error", (err as Error)?.message || t("تعذر تحميل مركز التحكم", "Failed to load control center"));
+      if (reqSeq !== loadSeqRef.current) return;
+      onToastRef.current?.("error", (err as Error)?.message || tRef.current("تعذر تحميل مركز التحكم", "Failed to load control center"));
     } finally {
-      setLoading(false);
+      if (reqSeq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [onToast, t]);
+  }, []);
 
   useEffect(() => {
     void loadData();

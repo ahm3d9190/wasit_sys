@@ -414,42 +414,65 @@ html[data-density="spacious"] table td {
     transform: translateY(0px) rotate(0deg);
   }
   30% {
-    transform: translateY(-7px) rotate(-2deg);
+    transform: translateY(-7px) rotate(-1.8deg);
   }
   65% {
-    transform: translateY(-4px) rotate(1.8deg);
+    transform: translateY(-3.5px) rotate(1.5deg);
   }
 }
 
 @keyframes wasit-robot-shadow {
   0%, 100% {
     transform: scaleX(1) scaleY(1);
-    opacity: 0.38;
+    opacity: 0.36;
   }
   30% {
     transform: scaleX(0.76) scaleY(0.8);
-    opacity: 0.2;
+    opacity: 0.18;
   }
   65% {
-    transform: scaleX(0.86) scaleY(0.88);
-    opacity: 0.26;
+    transform: scaleX(0.88) scaleY(0.88);
+    opacity: 0.25;
+  }
+}
+
+@keyframes wasit-robot-blink {
+  0%, 88%, 100% {
+    transform: scaleY(1);
+  }
+  91% {
+    transform: scaleY(0.12);
+  }
+  94% {
+    transform: scaleY(1);
+  }
+  96.5% {
+    transform: scaleY(0.14);
   }
 }
 
 .wasit-robot-float {
-  animation: wasit-robot-float 3.2s ease-in-out infinite;
+  animation: wasit-robot-float 3.4s ease-in-out infinite;
   will-change: transform;
 }
 
 .wasit-robot-shadow {
-  animation: wasit-robot-shadow 3.2s ease-in-out infinite;
+  animation: wasit-robot-shadow 3.4s ease-in-out infinite;
   will-change: transform, opacity;
+}
+
+.wasit-robot-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wasit-robot-blink 4.8s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .wasit-robot-float,
-  .wasit-robot-shadow {
-    animation: none;
+  .wasit-robot-shadow,
+  .wasit-robot-eye {
+    animation: none !important;
+    transition: none !important;
   }
 }
 

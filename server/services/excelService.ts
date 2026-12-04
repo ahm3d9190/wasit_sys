@@ -22,6 +22,17 @@ const WASIT_NAVY_HEX = "FF0F2933";
 const WASIT_ZEBRA_HEX = "FFF8FAFC";
 const WASIT_BORDER_HEX = "FFCBD5E1";
 
+export function neutralizeExcelFormula(str: string): string {
+  // Preserve genuine negative numbers (e.g. "-123.45") while neutralizing formula injection payloads
+  if (/^-\d+(?:\.\d+)?$/.test(str.trim())) {
+    return str;
+  }
+  if (/^[\t\r ]*[=+\-@]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
 function formatServerCell(value: unknown): string | number {
   if (value === null || value === undefined) return "";
   if (typeof value === "number") return Number.isFinite(value) ? value : 0;
@@ -36,7 +47,7 @@ function formatServerCell(value: unknown): string | number {
       })
     );
   }
-  return toLatinDigits(String(value));
+  return neutralizeExcelFormula(toLatinDigits(String(value)));
 }
 
 export async function buildStyledExcelBuffer<T = Record<string, unknown>>(

@@ -10,6 +10,32 @@ import {
 
 const SOVEREIGN_SET = new Set<string>(SOVEREIGN_PERMISSIONS);
 
+/**
+ * Positive production detection.
+ *
+ * `NODE_ENV` is the authoritative signal. Hosting platforms that are known to
+ * run production workloads are also treated as production so that a missing
+ * `NODE_ENV` cannot silently disable production-only security guards.
+ */
+export function isProductionRuntime(): boolean {
+  const nodeEnv = (process.env.NODE_ENV || "").trim().toLowerCase();
+  if (nodeEnv === "production") return true;
+  if (nodeEnv === "development" || nodeEnv === "test") return false;
+  const railway = (process.env.RAILWAY_ENVIRONMENT || "").trim().toLowerCase();
+  if (railway === "production") return true;
+  const vercel = (process.env.VERCEL_ENV || "").trim().toLowerCase();
+  if (vercel === "production") return true;
+  return false;
+}
+
+/**
+ * Generates a high-entropy temporary password that satisfies the office
+ * password policy (letters + digits + symbol, 8-128 chars).
+ */
+export function generateSecureRandomPassword(): string {
+  return `${crypto.randomBytes(18).toString("base64url")}Aa1!`;
+}
+
 export function isSovereignPermission(code: PermissionCode): boolean {
   return SOVEREIGN_SET.has(code);
 }
@@ -72,24 +98,40 @@ export class ConcurrencyConflictError extends AppError {
 // ---------------------------------------------------------------------------
 // Password Policy & Memory-Hard Scrypt Hashing (Timing-Safe)
 // ---------------------------------------------------------------------------
+import { normalizePasswordInput } from "../src/shared/inputSanitizers.ts";
+
 export function validatePasswordStrength(password: string): {
   isValid: boolean;
   errors: string[];
 } {
+  const normalized = normalizePasswordInput(password || "");
   const errors: string[] = [];
-  if (password.length < 10) errors.push("يجب ألا تقل كلمة المرور عن 10 أحرف");
-  if (password.length > 128) errors.push("يجب ألا تتجاوز كلمة المرور 128 حرفاً");
-  if (!/[A-Z]/.test(password)) errors.push("يجب أن تحتوي على حرف إنجليزي كبير واحد على الأقل");
-  if (!/[a-z]/.test(password)) errors.push("يجب أن تحتوي على حرف إنجليزي صغير واحد على الأقل");
-  if (!/[0-9]/.test(password)) errors.push("يجب أن تحتوي على رقم واحد على الأقل");
-  if (!/[^A-Za-z0-9]/.test(password)) errors.push("يجب أن تحتوي على رمز خاص واحد على الأقل");
+  if (normalized.length < 8) errors.push("يجب ألا تقل كلمة المرور عن 8 أحرف");
+  if (normalized.length > 128) errors.push("يجب ألا تتجاوز كلمة المرور 128 حرفاً");
+  const hasLetter = /[A-Za-z\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(normalized);
+  const hasDigit = /[0-9]/.test(normalized);
+  const hasSymbol = /[^A-Za-z0-9\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\s]/.test(normalized);
+  const classesCount = [hasLetter, hasDigit, hasSymbol].filter(Boolean).length;
+  if (!hasLetter && !hasDigit) {
+    errors.push("يجب أن تحتوي كلمة المرور على أحرف (عربية أو إنجليزية) أو أرقام");
+  }
+  if (classesCount < 2) {
+    errors.push("يجب أن تجمع كلمة المرور بين فئتين على الأقل (أحرف عربية/إنجليزية، أرقام، أو رموز خاصة)");
+  }
   return { isValid: errors.length === 0, errors };
 }
 
 export function hashPasswordSync(plainPassword: string): string {
+  const normalized = normalizePasswordInput(plainPassword || "");
   const salt = crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(plainPassword, salt, 64, { N: 16384, r: 8, p: 1 });
+  const derived = crypto.scryptSync(normalized, salt, 64, { N: 16384, r: 8, p: 1 });
   return `scrypt$${salt}$${derived.toString("hex")}`;
+}
+
+function verifyScryptDigest(candidate: string, salt: string, expected: Buffer): boolean {
+  const derived = crypto.scryptSync(candidate, salt, 64, { N: 16384, r: 8, p: 1 });
+  if (expected.length !== derived.length) return false;
+  return crypto.timingSafeEqual(expected, derived);
 }
 
 export function verifyPasswordSync(plainPassword: string, storedHash: string): boolean {
@@ -98,9 +140,13 @@ export function verifyPasswordSync(plainPassword: string, storedHash: string): b
     if (parts.length !== 3 || parts[0] !== "scrypt") return false;
     const [, salt, hexHash] = parts;
     const expected = Buffer.from(hexHash, "hex");
-    const derived = crypto.scryptSync(plainPassword, salt, 64, { N: 16384, r: 8, p: 1 });
-    if (expected.length !== derived.length) return false;
-    return crypto.timingSafeEqual(expected, derived);
+    const normalized = normalizePasswordInput(plainPassword || "");
+    if (verifyScryptDigest(normalized, salt, expected)) return true;
+    // Backward compatibility if a legacy password was hashed with raw Arabic/Persian digits
+    if (normalized !== plainPassword && verifyScryptDigest(plainPassword, salt, expected)) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -230,6 +276,27 @@ export function decryptSensitiveField(payload: string): string {
     const legacyDecipher = crypto.createDecipheriv("aes-256-gcm", LEGACY_LOCAL_ENC_KEY, iv);
     legacyDecipher.setAuthTag(tag);
     return Buffer.concat([legacyDecipher.update(cipherBuf), legacyDecipher.final()]).toString("utf8");
+  }
+}
+
+/**
+ * Attempts to decrypt a field using ONLY the legacy hard-coded local key.
+ * Returns null when the payload was not encrypted with that key. Used by the
+ * boot migration that upgrades legacy ciphertext to the runtime key so the
+ * legacy key can eventually be retired.
+ */
+export function tryDecryptLegacySensitiveField(payload: string): string | null {
+  const [ivHex, tagHex, cipherHex] = payload.split(":");
+  if (!ivHex || !tagHex || !cipherHex) return null;
+  try {
+    const iv = Buffer.from(ivHex, "hex");
+    const tag = Buffer.from(tagHex, "hex");
+    const cipherBuf = Buffer.from(cipherHex, "hex");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", LEGACY_LOCAL_ENC_KEY, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(cipherBuf), decipher.final()]).toString("utf8");
+  } catch {
+    return null;
   }
 }
 

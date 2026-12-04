@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { ShieldCheck, KeyRound, UserCheck, Languages, ArrowRight, CheckCircle2 } from "lucide-react";
 import { apiRequest, ApiError, setAuthTokens } from "../lib/api.ts";
 import { localizeRole, useI18n } from "../i18n.tsx";
+import { normalizePasswordInput } from "../shared/inputSanitizers.ts";
 import { BTN_PRIMARY, BTN_SECONDARY, BTN_TEAL, Field, INPUT_CLS, InlineAlert } from "../components/ui.tsx";
 import { WasitBrandLogo } from "../components/ui/WasitBrandLogo.tsx";
 import { resolveBrandingContent } from "../components/settings/BrandingContentTab.tsx";
@@ -42,9 +43,11 @@ export function AuthView({
   onAuthenticated,
 }: AuthViewProps) {
   const { lang, toggleLang, t } = useI18n();
-  const branding = resolveBrandingContent(office);
-  // Preserve user-entered agency name verbatim across language switches
-  const officeTitle = office?.nameAr || branding.welcomeHeadingAccent || office?.nameEn || "وسيط التعاون للاستقدام";
+  const branding = resolveBrandingContent(office, lang);
+  const officeTitle =
+    lang === "en"
+      ? office?.nameEn || branding.welcomeHeadingAccent || "Wasit Al-Taawon Recruitment"
+      : office?.nameAr || branding.welcomeHeadingAccent || office?.nameEn || "وسيط التعاون للاستقدام";
   const [email, setEmail] = useState("owner@wasit.sa");
   const [password, setPassword] = useState("Wasit@2026!");
   const [newPassword, setNewPassword] = useState("");
@@ -70,7 +73,7 @@ export function AuthView({
         runtimePolicy?: RuntimePolicyResponse;
       }>("/auth/login", {
         method: "POST",
-        body: { email, password },
+        body: { email: email.trim(), password: normalizePasswordInput(password) },
         skipOfflineQueue: true,
       });
       setAuthTokens(res.sessionToken || null, res.csrfToken);
@@ -269,22 +272,28 @@ export function AuthView({
                 )}
 
                 <form onSubmit={handleLogin} className="space-y-4">
-                  <Field label={t("البريد الإلكتروني", "Email Address")} required>
+                  <Field
+                    label={t(
+                      "البريد الإلكتروني أو اسم المستخدم أو الجوال",
+                      "Email, Username, or Phone"
+                    )}
+                    required
+                  >
                     <input
-                      type="email"
+                      type="text"
                       required
-                      dir="ltr"
+                      dir="auto"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       className={INPUT_CLS}
-                      placeholder="name@wasit.sa"
+                      placeholder={t("name@wasit.sa أو اسم المستخدم أو 05xxxxxxxx", "name@wasit.sa, username, or 05xxxxxxxx")}
                     />
                   </Field>
                   <Field label={t("كلمة المرور", "Password")} required>
                     <input
                       type="password"
                       required
-                      dir="ltr"
+                      dir="auto"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       className={INPUT_CLS}

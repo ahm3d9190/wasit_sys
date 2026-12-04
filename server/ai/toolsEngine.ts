@@ -509,6 +509,228 @@ const ALL_TOOL_DEFINITIONS: ToolDefinition[] = [
       },
     },
   },
+  {
+    requiredPerms: ["auth:login"],
+    declaration: {
+      name: "query_system_data",
+      description:
+        "Universal RBAC-scoped analytics and query tool across customers, candidates, requests, procedures, finance, employees, and watchdog findings.",
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          domain: {
+            type: Type.STRING,
+            description: "finance | procedures | requests | candidates | employees | watchdog | customers",
+          },
+          operation: { type: Type.STRING, description: "list | rank | bottlenecks | group_by" },
+          status: { type: Type.STRING, description: "Optional status or stage filter" },
+          country: { type: Type.STRING, description: "Optional nationality/country filter" },
+          profession: { type: Type.STRING, description: "Optional profession filter" },
+          limit: { type: Type.INTEGER, description: "Max rows (default 20)" },
+        },
+        required: ["domain"],
+      },
+    },
+  },
+  {
+    requiredPerms: ["customers:manage"],
+    declaration: {
+      name: "execute_customer_crud",
+      description:
+        "Create, update, or soft-delete (move to Recycle Bin) a customer record directly with full audit trail.",
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          action: { type: Type.STRING, description: "CREATE | UPDATE | DELETE" },
+          customerRef: { type: Type.STRING, description: "Customer ID, code (CUS-...), phone, or fullName (for UPDATE/DELETE)" },
+          fullName: { type: Type.STRING, description: "Customer full name" },
+          phone: { type: Type.STRING, description: "Customer phone number" },
+          nationalId: { type: Type.STRING, description: "Optional National ID / Iqama" },
+          city: { type: Type.STRING, description: "Optional city" },
+          notes: { type: Type.STRING, description: "Optional notes" },
+          reason: { type: Type.STRING, description: "Reason for update/delete" },
+        },
+        required: ["action"],
+      },
+    },
+  },
+  {
+    requiredPerms: ["candidates:manage"],
+    declaration: {
+      name: "execute_candidate_crud",
+      description:
+        "Create, update, or soft-delete (move to Recycle Bin) a candidate record directly within countryScope and full audit trail.",
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          action: { type: Type.STRING, description: "CREATE | UPDATE | DELETE" },
+          candidateRef: { type: Type.STRING, description: "Candidate ID, code (CND-...), or fullName (for UPDATE/DELETE)" },
+          fullName: { type: Type.STRING, description: "Candidate full name" },
+          nationality: { type: Type.STRING, description: "Candidate nationality/country" },
+          profession: { type: Type.STRING, description: "Candidate profession" },
+          status: { type: Type.STRING, description: "AVAILABLE | RESERVED | IN_PROCEDURE | DEPLOYED | UNAVAILABLE" },
+          salarySar: { type: Type.NUMBER, description: "Optional expected salary in SAR" },
+          notes: { type: Type.STRING, description: "Optional notes" },
+          reason: { type: Type.STRING, description: "Reason for update/delete" },
+        },
+        required: ["action"],
+      },
+    },
+  },
+  {
+    requiredPerms: ["requests:manage"],
+    declaration: {
+      name: "execute_request_crud",
+      description:
+        "Create, update status/notes, or soft-delete (move to Recycle Bin) a recruitment request directly with full audit trail.",
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          action: { type: Type.STRING, description: "CREATE | UPDATE | DELETE" },
+          requestRef: { type: Type.STRING, description: "Request ID or code (REQ-...) for UPDATE/DELETE" },
+          customerRef: { type: Type.STRING, description: "Customer ID, code, or name (for CREATE)" },
+          profession: { type: Type.STRING, description: "Requested profession (for CREATE)" },
+          nationality: { type: Type.STRING, description: "Preferred nationality (for CREATE)" },
+          quantity: { type: Type.INTEGER, description: "Requested quantity (for CREATE, default 1)" },
+          status: { type: Type.STRING, description: "OPEN | IN_PROGRESS | COMPLETED | CANCELLED" },
+          notes: { type: Type.STRING, description: "Optional notes" },
+          reason: { type: Type.STRING, description: "Reason for update/delete" },
+        },
+        required: ["action"],
+      },
+    },
+  },
+  {
+    requiredPerms: ["interviews:schedule"],
+    declaration: {
+      name: "execute_interview_crud",
+      description:
+        "Schedule, update, or cancel an interview directly (enforces mandatory isProfessionMatch between candidate and request).",
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          action: { type: Type.STRING, description: "CREATE | UPDATE | CANCEL" },
+          interviewRef: { type: Type.STRING, description: "Interview ID or code (for UPDATE/CANCEL)" },
+          requestRef: { type: Type.STRING, description: "Request code or ID" },
+          candidateRef: { type: Type.STRING, description: "Candidate code, ID, or name" },
+          scheduledAt: { type: Type.STRING, description: "ISO datetime string for interview" },
+          status: { type: Type.STRING, description: "SCHEDULED | COMPLETED | CANCELLED | NO_SHOW" },
+          notes: { type: Type.STRING, description: "Optional interview notes" },
+        },
+        required: ["action"],
+      },
+    },
+  },
+  {
+    requiredPerms: ["auth:login"],
+    declaration: {
+      name: "execute_reminder_or_task",
+      description:
+        "Create, complete, or delete a manual reminder or bot employee task directly.",
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          action: {
+            type: Type.STRING,
+            description: "CREATE_REMINDER | COMPLETE_REMINDER | DELETE_REMINDER | CREATE_BOT_TASK | COMPLETE_BOT_TASK",
+          },
+          targetId: { type: Type.STRING, description: "Reminder or Task ID (for COMPLETE/DELETE)" },
+          title: { type: Type.STRING, description: "Title of reminder or task" },
+          dueDate: { type: Type.STRING, description: "Optional ISO date/time" },
+          assigneeUserId: { type: Type.STRING, description: "Optional target employee user ID" },
+          priority: { type: Type.STRING, description: "LOW | MEDIUM | HIGH | URGENT" },
+          notes: { type: Type.STRING, description: "Optional notes or completion evidence" },
+        },
+        required: ["action"],
+      },
+    },
+  },
+  {
+    requiredPerms: ["auth:login"],
+    declaration: {
+      name: "send_staff_notification",
+      description:
+        "Send an immediate in-app notification to a staff member, manager, or owner.",
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          titleAr: { type: Type.STRING, description: "Notification title in Arabic" },
+          bodyAr: { type: Type.STRING, description: "Notification body in Arabic" },
+          targetUserId: { type: Type.STRING, description: "Optional specific user ID (defaults to caller/manager)" },
+          priority: { type: Type.STRING, description: "NORMAL | HIGH | URGENT" },
+          linkedSection: { type: Type.STRING, description: "Optional ERP section key" },
+        },
+        required: ["titleAr", "bodyAr"],
+      },
+    },
+  },
+  {
+    requiredPerms: ["customers:manage"],
+    declaration: {
+      name: "send_whatsapp_message",
+      description:
+        "Send a governed WhatsApp message immediately (enforces Opt-Out, rate limits, and systemFrozen).",
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          phone: { type: Type.STRING, description: "Recipient phone number" },
+          text: { type: Type.STRING, description: "Message body text" },
+          chatId: { type: Type.STRING, description: "Optional existing WhatsApp chatId" },
+        },
+        required: ["phone", "text"],
+      },
+    },
+  },
+  {
+    requiredPerms: ["customers:manage"],
+    declaration: {
+      name: "schedule_whatsapp_message",
+      description:
+        "Schedule a WhatsApp message for future delivery.",
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          phone: { type: Type.STRING, description: "Recipient phone number" },
+          text: { type: Type.STRING, description: "Message body text" },
+          scheduledAt: { type: Type.STRING, description: "ISO datetime string for scheduled delivery" },
+          chatId: { type: Type.STRING, description: "Optional chatId" },
+        },
+        required: ["phone", "text", "scheduledAt"],
+      },
+    },
+  },
+  {
+    requiredPerms: ["customers:view"],
+    declaration: {
+      name: "add_whatsapp_internal_note",
+      description:
+        "Add an internal staff-only note to a WhatsApp conversation (never sent externally to clients).",
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          chatId: { type: Type.STRING, description: "WhatsApp chatId" },
+          note: { type: Type.STRING, description: "Internal note text" },
+        },
+        required: ["chatId", "note"],
+      },
+    },
+  },
+  {
+    requiredPerms: ["auth:login"],
+    declaration: {
+      name: "save_taught_memory",
+      description:
+        "Save an operational rule or preference to the bot's persistent memory.",
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          content: { type: Type.STRING, description: "Rule or preference text to remember" },
+          scope: { type: Type.STRING, description: "USER or OFFICE_POLICY (Owner/Manager)" },
+        },
+        required: ["content"],
+      },
+    },
+  },
 ];
 
 /**

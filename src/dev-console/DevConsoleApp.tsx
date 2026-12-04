@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  Bot,
   Bug,
   Check,
   Copy,
@@ -12,6 +13,7 @@ import {
   ShieldCheck,
   Sliders,
   Terminal,
+  Users,
 } from "lucide-react";
 import {
   clearDevAuthCredentials,
@@ -33,8 +35,10 @@ import { DevSupportAccessPanel, type ActiveSupportSessionRow } from "./DevSuppor
 import { DevSystemResetBackupPanel } from "./DevSystemResetBackupPanel";
 import { DevTelemetryPanel } from "./DevTelemetryPanel";
 import { DevVendorControlPanel } from "./DevVendorControlPanel";
+import { DevAccountsPanel } from "./DevAccountsPanel";
+import { DevAiAssistantPanel } from "./DevAiAssistantPanel";
 
-type DevTab = "license" | "vault" | "system" | "support" | "database" | "telemetry" | "vendor";
+type DevTab = "license" | "accounts" | "ai" | "vault" | "system" | "support" | "database" | "telemetry" | "vendor";
 
 interface OverviewData {
   officeNameAr: string;
@@ -193,6 +197,8 @@ export function DevConsoleApp() {
 
   const tabs: Array<{ id: DevTab; label: string; icon: React.ReactNode; badge?: number | string }> = [
     { id: "license", label: "الاشتراكات والإيقاف الطارئ", icon: <Shield className="w-4 h-4" /> },
+    { id: "accounts", label: "إدارة حسابات النظام", icon: <Users className="w-4 h-4" /> },
+    { id: "ai", label: "مساعد المطور الذكي", icon: <Bot className="w-4 h-4" /> },
     {
       id: "vault",
       label: "الأمان والخزنة (2FA)",
@@ -364,6 +370,14 @@ export function DevConsoleApp() {
                 onNotify={notify}
               />
             )}
+            {activeTab === "accounts" && (
+              <DevAccountsPanel
+                onNotify={notify}
+                vaultStatus={vaultStatus}
+                onGoToVaultSetup={() => setActiveTab("vault")}
+              />
+            )}
+            {activeTab === "ai" && <DevAiAssistantPanel onNotify={notify} />}
             {activeTab === "vault" && (
               <DevSecurityVaultPanel
                 vaultStatus={vaultStatus}
@@ -393,6 +407,8 @@ export function DevConsoleApp() {
                 dbHealth={overview.dbHealth}
                 onRefreshOverview={loadOverview}
                 onNotify={notify}
+                vaultStatus={vaultStatus}
+                onGoToVaultSetup={() => setActiveTab("vault")}
               />
             )}
             {activeTab === "telemetry" && <DevTelemetryPanel onNotify={notify} />}

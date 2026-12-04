@@ -66,16 +66,31 @@ import type {
 } from "../src/shared/aiTypes.ts";
 import {
   computeModuleVisibility,
+  decryptSensitiveField,
   encryptSensitiveField,
+  generateSecureRandomPassword,
   hashPasswordSync,
+  isProductionRuntime,
   isSovereignPermission,
   maskPassportNumber,
+  tryDecryptLegacySensitiveField,
 } from "./security.ts";
+import { normalizePasswordInput } from "../src/shared/inputSanitizers.ts";
 import { computeAgeFromDob } from "./engine.ts";
+import { isPostgresConfigured } from "./db/postgresPool.ts";
+import { enqueuePostgresSave } from "./db/postgresPersistence.ts";
+
+// Security: a production deployment must never seed the demo dataset (which
+// includes accounts with a publicly known password). Operators who explicitly
+// want demo data on a production host can opt in with SEED_DEMO_DATA=true.
+if (isProductionRuntime() && process.env.SEED_DEMO_DATA !== "true") {
+  process.env.FRESH_OFFICE_SETUP = "true";
+}
 
 export interface InternalUser {
   id: string;
   email: string;
+  username?: string | null;
   passwordHash: string | null;
   fullName: string;
   phone: string | null;
@@ -302,6 +317,10 @@ export function createDefaultAiSettings(): AiSettingsStored {
     encryptedApiKey: null,
     dailyMessageLimit: 50,
     customKbEnabled: true,
+    customInstructions: "",
+    responseTone: "balanced",
+    responseVerbosity: "medium",
+    languagePreference: "auto",
     updatedAt: null,
     updatedByUserId: null,
     updatedByName: null,
@@ -337,7 +356,132 @@ export function createDefaultDevPortalState(): DevPortalState {
     supportOtps: [],
     ownerRecoveryTokens: [],
     vault: createDefaultDevVaultState(),
+    devCredentialVault: {},
   };
+}
+
+export function setDevVaultPassword(
+  store: DatabaseState,
+  userId: string,
+  plainPassword: string,
+  updatedBy = "system"
+): void {
+  if (!store.devPortal) store.devPortal = createDefaultDevPortalState();
+  if (!store.devPortal.devCredentialVault) store.devPortal.devCredentialVault = {};
+  const normalized = normalizePasswordInput(plainPassword || "");
+  store.devPortal.devCredentialVault[userId] = {
+    encryptedPassword: encryptSensitiveField(normalized),
+    updatedAt: new Date().toISOString(),
+    updatedBy,
+  };
+}
+
+export function getDevVaultPassword(store: DatabaseState, userId: string): string | null {
+  const entry = store.devPortal?.devCredentialVault?.[userId];
+  if (!entry?.encryptedPassword) return null;
+  try {
+    return decryptSensitiveField(entry.encryptedPassword);
+  } catch {
+    return null;
+  }
+}
+
+export function isGeneralManagerUser(user: InternalUser, store: DatabaseState): boolean {
+  const gmRoleIds = new Set(
+    store.roles
+      .filter((r) => r.name === "General Manager" || r.id === "role-gm")
+      .map((r) => r.id)
+  );
+  return user.roleIds.some((rid) => gmRoleIds.has(rid));
+}
+
+function isValidScryptHash(hash: string | null | undefined): boolean {
+  if (!hash || typeof hash !== "string") return false;
+  const parts = hash.split("$");
+  return parts.length === 3 && parts[0] === "scrypt" && parts[1].length >= 16 && parts[2].length >= 64;
+}
+
+function resolveRecoveryPassword(envVar: "DEFAULT_OWNER_PASSWORD" | "DEFAULT_GM_PASSWORD"): string {
+  const configured = (process.env[envVar] || "").trim();
+  if (configured) return configured;
+  if (isProductionRuntime()) {
+    // Never fall back to the public demo password on a production host. A
+    // random password is generated and mirrored into the developer vault so
+    // the owner can recover it through the audited portal.
+    console.warn(
+      `[WASIT-BOOT] ${envVar} is not configured; generated a random recovery password for production.`
+    );
+    return generateSecureRandomPassword();
+  }
+  return "Wasit@2026!";
+}
+
+export function ensureManagerAccountIntegrity(store: DatabaseState): boolean {
+  if (process.env.FRESH_OFFICE_SETUP === "true" && store.users.length === 0) {
+    return false;
+  }
+  let repaired = false;
+  const nowIso = new Date().toISOString();
+
+  // 1. Ensure primary OWNER account integrity
+  let ownerUser = store.office?.ownerId
+    ? store.users.find((u) => u.id === store.office.ownerId)
+    : store.users.find((u) => u.id === "user-owner" || u.email.toLowerCase() === "owner@wasit.sa");
+
+  if (!ownerUser && store.users.length > 0 && !store.office?.ownerId) {
+    ownerUser = store.users.find((u) => !u.deletedAt && u.status === "ACTIVE") || store.users[0];
+  }
+
+  if (ownerUser) {
+    if (store.office && !store.office.ownerId) {
+      store.office.ownerId = ownerUser.id;
+      repaired = true;
+    }
+    if (ownerUser.deletedAt) {
+      ownerUser.deletedAt = null;
+      repaired = true;
+    }
+    if (ownerUser.status !== "ACTIVE") {
+      ownerUser.status = "ACTIVE";
+      repaired = true;
+    }
+    if (!isValidScryptHash(ownerUser.passwordHash)) {
+      const defaultPwd = resolveRecoveryPassword("DEFAULT_OWNER_PASSWORD");
+      ownerUser.passwordHash = hashPasswordSync(defaultPwd);
+      setDevVaultPassword(store, ownerUser.id, defaultPwd, "boot-integrity-repair");
+      repaired = true;
+    }
+    if (store.office && store.office.isInitialized === false) {
+      store.office.isInitialized = true;
+      repaired = true;
+    }
+  }
+
+  // 2. Ensure GENERAL_MANAGER role & primary GM account integrity (if present)
+  const gmRole = store.roles.find((r) => r.name === "General Manager" || r.id === "role-gm");
+  const gmUser = store.users.find(
+    (u) =>
+      u.id === "user-gm" ||
+      u.email.toLowerCase() === "gm@wasit.sa" ||
+      (gmRole ? u.roleIds.includes(gmRole.id) && !u.deletedAt : false)
+  );
+  if (gmUser && !gmUser.deletedAt) {
+    if (gmRole && !gmUser.roleIds.includes(gmRole.id)) {
+      gmUser.roleIds = [gmRole.id, ...gmUser.roleIds];
+      repaired = true;
+    }
+    if (!isValidScryptHash(gmUser.passwordHash)) {
+      const defaultPwd = resolveRecoveryPassword("DEFAULT_GM_PASSWORD");
+      gmUser.passwordHash = hashPasswordSync(defaultPwd);
+      setDevVaultPassword(store, gmUser.id, defaultPwd, "boot-integrity-repair");
+      repaired = true;
+    }
+  }
+
+  if (repaired) {
+    console.warn(`[WASIT-BOOT] Repaired OWNER/GENERAL_MANAGER account integrity at ${nowIso}`);
+  }
+  return repaired;
 }
 
 export function isOfficeInitialized(store: DatabaseState): boolean {
@@ -582,8 +726,11 @@ function createInitialSeedState(): DatabaseState {
   const daysAgo = (d: number) => new Date(Date.now() - d * 86400_000).toISOString();
   const hoursFromNow = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
 
-  // Default demo password for all seeded accounts: Wasit@2026!
-  const defaultHash = hashPasswordSync("Wasit@2026!");
+  // Demo data is development-only. Production hosts are forced into the
+  // first-run setup flow above, so this hash is never used there.
+  const defaultHash = hashPasswordSync(
+    isProductionRuntime() ? generateSecureRandomPassword() : "Wasit@2026!"
+  );
 
   const makeCandidate = (c: {
     id: string;
@@ -1762,6 +1909,56 @@ export function pruneExpiredSessions(store: DatabaseState): number {
   return removed;
 }
 
+const ENCRYPTED_FIELD_PATTERN = /^[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+$/i;
+
+/**
+ * One-time, idempotent boot migration: any value still encrypted with the
+ * legacy hard-coded local key is re-encrypted with the runtime key. The walk is
+ * depth-limited and cycle-safe, and only touches strings that (a) look like an
+ * AES-GCM payload and (b) actually authenticate against the legacy key.
+ */
+export function reencryptLegacyEncryptedFields(root: unknown): number {
+  let count = 0;
+  const seen = new WeakSet<object>();
+
+  const maybeUpgrade = (value: string, assign: (next: string) => void): boolean => {
+    if (!ENCRYPTED_FIELD_PATTERN.test(value)) return false;
+    const legacyPlain = tryDecryptLegacySensitiveField(value);
+    if (legacyPlain === null) return false;
+    assign(encryptSensitiveField(legacyPlain));
+    return true;
+  };
+
+  const walk = (node: unknown, depth: number): void => {
+    if (depth > 12 || node === null || typeof node !== "object") return;
+    if (seen.has(node as object)) return;
+    seen.add(node as object);
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) {
+        const item = node[i];
+        if (typeof item === "string") {
+          if (maybeUpgrade(item, (next) => { node[i] = next; })) count += 1;
+        } else {
+          walk(item, depth + 1);
+        }
+      }
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    for (const key of Object.keys(obj)) {
+      const value = obj[key];
+      if (typeof value === "string") {
+        if (maybeUpgrade(value, (next) => { obj[key] = next; })) count += 1;
+      } else {
+        walk(value, depth + 1);
+      }
+    }
+  };
+
+  walk(root, 0);
+  return count;
+}
+
 export function getStore(): DatabaseState {
   if (stateCache) return stateCache;
   const vaultDir = getActiveVaultDir();
@@ -2348,6 +2545,13 @@ export function getStore(): DatabaseState {
             dirty = true;
           }
         }
+        if (!stateCache.devPortal.devCredentialVault || typeof stateCache.devPortal.devCredentialVault !== "object") {
+          stateCache.devPortal.devCredentialVault = {};
+          dirty = true;
+        }
+      }
+      if (ensureManagerAccountIntegrity(stateCache)) {
+        dirty = true;
       }
       if (pruneExpiredSessions(stateCache) > 0) {
         dirty = true;
@@ -2582,6 +2786,13 @@ export function getStore(): DatabaseState {
           dirty = true;
         }
       }
+      const reencryptedLegacyFields = reencryptLegacyEncryptedFields(stateCache);
+      if (reencryptedLegacyFields > 0) {
+        console.log(
+          `[SECURITY] Re-encrypted ${reencryptedLegacyFields} legacy field(s) with the runtime encryption key.`
+        );
+        dirty = true;
+      }
       rebuildSessionIndex(stateCache);
       if (dirty) saveStore();
       return stateCache;
@@ -2643,8 +2854,29 @@ export function scheduleDebouncedSave(delayMs = 1500): void {
   }, delayMs);
 }
 
+export function hydrateStoreState(nextState: DatabaseState): void {
+  stateCache = nextState;
+  rebuildSessionIndex(stateCache);
+}
+
+export function getWalSizeBytesForHealth(): number {
+  try {
+    const walPath = path.join(resolveWritableStorageDir(), "event_journal_wal.jsonl");
+    if (fs.existsSync(walPath)) {
+      return fs.statSync(walPath).size;
+    }
+  } catch {
+    // Ignore stat errors for health check
+  }
+  return 0;
+}
+
 export function saveStore(): void {
   if (!stateCache) return;
+  if (isPostgresConfigured()) {
+    enqueuePostgresSave(stateCache);
+    return;
+  }
   const writeToDir = (dir: string): void => {
     const vaultDir = path.join(dir, "secure_vault");
     const stateFile = path.join(dir, "esnad2_state.json");
@@ -2740,6 +2972,15 @@ export function appendAuditLog(params: {
   return entry;
 }
 
+function resolveInvitationToken(record: { rawTokenForDevPreview: string }): string {
+  try {
+    return decryptSensitiveField(record.rawTokenForDevPreview);
+  } catch {
+    // Legacy plaintext token persisted before encryption-at-rest.
+    return record.rawTokenForDevPreview;
+  }
+}
+
 export function toPublicUser(user: InternalUser, store: DatabaseState, includeInvitePreview = false): PublicUser {
   const isOwner = store.office.ownerId === user.id;
   const roleObjs = store.roles.filter((r) => user.roleIds.includes(r.id));
@@ -2784,6 +3025,7 @@ export function toPublicUser(user: InternalUser, store: DatabaseState, includeIn
   return {
     id: user.id,
     email: user.email,
+    username: user.username || null,
     fullName: user.fullName,
     phone: user.phone,
     status: user.status,
@@ -2808,7 +3050,7 @@ export function toPublicUser(user: InternalUser, store: DatabaseState, includeIn
     invitationExpiresAt: activeToken ? activeToken.expiresAt : null,
     activeInvitationUrl:
       includeInvitePreview && activeToken
-        ? `/activate/${activeToken.rawTokenForDevPreview}`
+        ? `/activate/${resolveInvitationToken(activeToken)}`
         : null,
     appearancePrefs: user.appearancePrefs,
     idleTimeoutMinutes: user.idleTimeoutMinutes ?? 30,

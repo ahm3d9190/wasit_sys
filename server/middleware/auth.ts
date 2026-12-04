@@ -132,7 +132,9 @@ export function getEffectiveFieldMasking(auth: AuthContext): {
 }
 
 export function getClientIp(req: Request): string {
-  return req.socket.remoteAddress || "127.0.0.1";
+  // Use Express's trust-proxy-aware client IP so rate limiting and audit logs
+  // see the real caller behind Nginx/Railway instead of the proxy address.
+  return req.ip || req.socket?.remoteAddress || "127.0.0.1";
 }
 
 export function isHttpsRequest(req: Request): boolean {
@@ -335,12 +337,27 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
       permissions: pub.permissions,
     };
 
+    const reqFullPath = `${req.baseUrl || ""}${req.path || ""}`;
+    const isMutating = !["GET", "HEAD", "OPTIONS"].includes(req.method);
+    const isSseStream = reqFullPath === "/api/events" || req.path === "/events";
+    const isLogoutRoute = reqFullPath === "/api/auth/logout" || req.path === "/auth/logout";
+
+    // Enforce systemFrozen lock (423 Locked) for non-Owner REST mutations & SSE while preserving Owner emergency access
+    if (store.office?.settings?.systemFrozen && !pub.isOfficeOwner && (isSseStream || (isMutating && !isLogoutRoute))) {
+      res.status(423).json({
+        code: "SYSTEM_FROZEN",
+        error: "النظام مجمّد مؤقتاً — اتصل بالمالك لرفع التجميد",
+        message:
+          store.office.settings.systemFrozenReason ||
+          "تم تجميد النظام مؤقتاً بأمر مالك المكتب",
+      });
+      return;
+    }
+
     // Universal user-scoped Idempotency-Key protection for all authenticated mutations
     // (guarantees deterministic offline sync replay without duplicate records, stage transitions,
     // automated notifications, or medical exam accounting deductions).
     const rawIdemKey = req.headers["idempotency-key"]?.toString().trim();
-    const isMutating = !["GET", "HEAD", "OPTIONS"].includes(req.method);
-    const reqFullPath = `${req.baseUrl || ""}${req.path || ""}`;
     const hasDedicatedIdempotency =
       /^\/api\/offers\/[^/]+\/accept$/.test(reqFullPath) ||
       /^\/api\/finance\/payments$/.test(reqFullPath) ||

@@ -10,7 +10,7 @@ import makeWASocket, {
   useMultiFileAuthState,
   type WASocket,
 } from "@whiskeysockets/baileys";
-import { getStore, readDocumentBuffer, saveStore } from "../store.ts";
+import { getActiveStorageDir, getStore, readDocumentBuffer, saveStore } from "../store.ts";
 import { broadcastDataChange } from "../sse.ts";
 import { recordEntityActivity } from "../helpers/domainHelpers.ts";
 import { emitDomainEvent } from "../services/wasitEventEngine.ts";
@@ -244,7 +244,7 @@ export function syncWhatsAppMessageToEntityLogs(params: {
 
 function getSessionDir(accountId: string): string {
   const safeId = accountId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const dir = path.resolve(process.cwd(), "storage", "whatsapp_sessions", safeId);
+  const dir = path.resolve(getActiveStorageDir(), "whatsapp_sessions", safeId);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }

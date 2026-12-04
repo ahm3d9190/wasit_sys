@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Wifi,
   X,
@@ -61,11 +62,11 @@ const MODE_OPTIONS: Array<{
   },
   {
     value: "openai",
-    labelAr: "OpenAI (GPT-4o / GPT-4o-mini)",
-    labelEn: "OpenAI (GPT-4o / GPT-4o-mini)",
-    descAr: "ربط مباشر عبر مفتاح OpenAI API المشفّر على الخادم.",
-    descEn: "Direct integration via server-encrypted OpenAI API key.",
-    defaultModel: "gpt-4o-mini",
+    labelAr: "OpenAI / متوافق مع OpenAI (GLM / مخصص)",
+    labelEn: "OpenAI / OpenAI-Compatible (GLM / Custom)",
+    descAr: "ربط مباشر عبر مفتاح API المشفّر ورابط نقطة النهاية المخصص (مثل Z.ai / GLM / OpenAI).",
+    descEn: "Direct integration via server-encrypted API key and optional custom Base URL.",
+    defaultModel: "glm-5.3-flash",
   },
   {
     value: "openrouter",
@@ -88,7 +89,7 @@ const MODE_OPTIONS: Array<{
 const MODEL_PRESETS: Record<AiOperationMode, string[]> = {
   hybrid: ["gemini-4-hydrogen", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.1-flash-lite"],
   gemini: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-4-hydrogen", "gemini-3.1-flash-lite"],
-  openai: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+  openai: ["glm-5.3-flash", "gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
   openrouter: ["google/gemini-2.5-flash", "openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet"],
   local_only: ["wasit-local-engine"],
 };
@@ -190,20 +191,39 @@ export function AiSettingsModal({
   onToast,
 }: AiSettingsModalProps) {
   const { lang, t } = useI18n();
-  const [activeTab, setActiveTab] = useState<"provider" | "kb" | "control_center">("provider");
+  const [activeTab, setActiveTab] = useState<"provider" | "instructions" | "kb" | "control_center">("provider");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
 
+  const onCloseRef = React.useRef(onClose);
+  const onToastRef = React.useRef(onToast);
+  const tRef = React.useRef(t);
+  onCloseRef.current = onClose;
+  onToastRef.current = onToast;
+  tRef.current = t;
+  const loadSeqRef = React.useRef(0);
+  const saveSeqRef = React.useRef(0);
+
   // Settings form state
-  const [settings, setSettings] = useState<AiSettingsPublic | null>(null);
-  const [operationMode, setOperationMode] = useState<AiOperationMode>("hybrid");
-  const [activeModel, setActiveModel] = useState("gemini-4-hydrogen");
+  const [settings, setSettings] = useState<(AiSettingsPublic & {
+    customInstructions?: string;
+    responseTone?: "formal" | "balanced" | "concise";
+    responseVerbosity?: "short" | "medium" | "detailed";
+    languagePreference?: "auto" | "ar" | "en";
+  }) | null>(null);
+  const [operationMode, setOperationMode] = useState<AiOperationMode>("openai");
+  const [activeModel, setActiveModel] = useState("glm-5.3-flash");
+  const [customBaseUrl, setCustomBaseUrl] = useState("");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [clearSavedKey, setClearSavedKey] = useState(false);
   const [dailyLimit, setDailyLimit] = useState(50);
   const [customKbEnabled, setCustomKbEnabled] = useState(true);
+  const [customInstructions, setCustomInstructions] = useState("");
+  const [responseTone, setResponseTone] = useState<"formal" | "balanced" | "concise">("balanced");
+  const [responseVerbosity, setResponseVerbosity] = useState<"short" | "medium" | "detailed">("medium");
+  const [languagePreference, setLanguagePreference] = useState<"auto" | "ar" | "en">("auto");
   const [builtinKbCount, setBuiltinKbCount] = useState(60);
   const [testResult, setTestResult] = useState<{
     ok: boolean;
@@ -224,39 +244,54 @@ export function AiSettingsModal({
   const [savingKb, setSavingKb] = useState(false);
 
   const loadAll = useCallback(async () => {
+    const reqSeq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const [settingsRes, kbRes] = await Promise.all([
         apiRequest<{
-          settings: AiSettingsPublic;
+          settings: AiSettingsPublic & {
+            customInstructions?: string;
+            responseTone?: "formal" | "balanced" | "concise";
+            responseVerbosity?: "short" | "medium" | "detailed";
+            languagePreference?: "auto" | "ar" | "en";
+          };
           builtinKbCount: number;
           customKbCount: number;
         }>("/assistant/settings"),
         apiRequest<{ entries: AiCustomKbEntry[]; builtinCount: number }>("/assistant/kb"),
       ]);
+      if (reqSeq !== loadSeqRef.current) return;
       const s = settingsRes.settings;
       setSettings(s);
       setOperationMode(s.operationMode);
       setActiveModel(s.activeModel);
+      setCustomBaseUrl(s.customBaseUrl || "");
       setDailyLimit(s.dailyMessageLimit);
       setCustomKbEnabled(s.customKbEnabled);
+      setCustomInstructions(s.customInstructions || "");
+      setResponseTone(s.responseTone || "balanced");
+      setResponseVerbosity(s.responseVerbosity || "medium");
+      setLanguagePreference(s.languagePreference || "auto");
       setBuiltinKbCount(settingsRes.builtinKbCount || kbRes.builtinCount || 60);
       setApiKeyInput("");
       setClearSavedKey(false);
       setKbEntries(kbRes.entries || []);
     } catch (err) {
+      if (reqSeq !== loadSeqRef.current) return;
       const msg =
         err instanceof ApiError
           ? err.message
-          : t("تعذر تحميل إعدادات المساعد الذكي", "Failed to load assistant settings");
-      onToast("error", msg);
+          : tRef.current("تعذر تحميل إعدادات المساعد الذكي", "Failed to load assistant settings");
+      onToastRef.current("error", msg);
       if (err instanceof ApiError && err.status === 403) {
-        onClose();
+        onCloseRef.current();
       }
     } finally {
-      setLoading(false);
+      if (reqSeq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [onClose, onToast, t]);
+  }, []);
 
   useEffect(() => {
     if (open) {
@@ -276,19 +311,31 @@ export function AiSettingsModal({
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    const mySaveSeq = ++saveSeqRef.current;
+    const prevConfirmed = settings;
     setSaving(true);
     setTestResult(null);
     try {
       const res = await apiRequest<{
-        settings: AiSettingsPublic;
+        settings: AiSettingsPublic & {
+          customInstructions?: string;
+          responseTone?: "formal" | "balanced" | "concise";
+          responseVerbosity?: "short" | "medium" | "detailed";
+          languagePreference?: "auto" | "ar" | "en";
+        };
         usage: AiUsageSummary;
       }>("/assistant/settings", {
         method: "PUT",
         body: {
           operationMode,
-          activeModel: activeModel.trim() || "gemini-4-hydrogen",
+          activeModel: activeModel.trim() || "glm-5.3-flash",
+          customBaseUrl: customBaseUrl.trim() || null,
           dailyMessageLimit: Math.max(5, Math.min(500, Number(dailyLimit) || 50)),
           customKbEnabled,
+          customInstructions: customInstructions.trim(),
+          responseTone,
+          responseVerbosity,
+          languagePreference,
           ...(clearSavedKey
             ? { clearApiKey: true }
             : apiKeyInput.trim()
@@ -296,23 +343,41 @@ export function AiSettingsModal({
               : {}),
         },
       });
+      if (mySaveSeq !== saveSeqRef.current) return;
       setSettings(res.settings);
+      setOperationMode(res.settings.operationMode);
+      setActiveModel(res.settings.activeModel);
+      setCustomBaseUrl(res.settings.customBaseUrl || "");
+      setDailyLimit(res.settings.dailyMessageLimit);
+      setCustomKbEnabled(res.settings.customKbEnabled);
+      setCustomInstructions(res.settings.customInstructions || "");
+      setResponseTone(res.settings.responseTone || "balanced");
+      setResponseVerbosity(res.settings.responseVerbosity || "medium");
+      setLanguagePreference(res.settings.languagePreference || "auto");
       setApiKeyInput("");
       setClearSavedKey(false);
       onSettingsUpdated?.(res.usage);
-      onToast(
+      onToastRef.current(
         "success",
-        t(
+        tRef.current(
           "تم حفظ إعدادات المساعد الذكي وتطبيقها على جميع مستخدمي المكتب",
           "Smart Assistant settings saved and applied office-wide"
         )
       );
     } catch (err) {
+      if (mySaveSeq !== saveSeqRef.current) return;
+      if (prevConfirmed) {
+        setOperationMode(prevConfirmed.operationMode);
+        setActiveModel(prevConfirmed.activeModel);
+        setDailyLimit(prevConfirmed.dailyMessageLimit);
+        setCustomKbEnabled(prevConfirmed.customKbEnabled);
+        setCustomInstructions(prevConfirmed.customInstructions || "");
+      }
       const msg =
         err instanceof ApiError
           ? err.message
-          : t("تعذر حفظ الإعدادات", "Failed to save settings");
-      onToast("error", msg);
+          : tRef.current("تعذر حفظ الإعدادات", "Failed to save settings");
+      onToastRef.current("error", msg);
     } finally {
       setSaving(false);
     }
@@ -333,7 +398,8 @@ export function AiSettingsModal({
         method: "POST",
         body: {
           operationMode,
-          activeModel: activeModel.trim() || "gemini-4-hydrogen",
+          activeModel: activeModel.trim() || "glm-5.3-flash",
+          customBaseUrl: customBaseUrl.trim() || null,
           ...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
         },
       });
@@ -505,6 +571,18 @@ export function AiSettingsModal({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab("instructions")}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-t-xl border-b-2 transition-colors cursor-pointer ${
+              activeTab === "instructions"
+                ? "border-[#167D83] text-[#17243A] bg-white"
+                : "border-transparent text-slate-500 hover:text-[#17243A]"
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{t("التوجيهات والسلوك", "Behavior & Instructions")}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab("control_center")}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-t-xl border-b-2 transition-colors cursor-pointer ${
               activeTab === "control_center"
@@ -526,6 +604,85 @@ export function AiSettingsModal({
             </div>
           ) : activeTab === "control_center" ? (
             <BotControlCenterPanel onToast={onToast} />
+          ) : activeTab === "instructions" ? (
+            <form onSubmit={handleSaveSettings} className="space-y-4">
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900">
+                {t(
+                  "ملاحظة حوكمة: التوجيهات المخصصة تحدد أسلوب الرد وتفضيلات العمل فقط، ولا يمكنها تجاوز صلاحيات RBAC أو النطاق الجغرافي أو تجميد النظام أو متطلبات الموافقة.",
+                  "Governance rule: Custom instructions customize tone and business preferences only; they can never override RBAC, countryScope, systemFrozen, or approval gates."
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#17243A] mb-1">
+                    {t("نبرة التواصل", "Response Tone")}
+                  </label>
+                  <select
+                    value={responseTone}
+                    onChange={(e) => setResponseTone(e.target.value as "formal" | "balanced" | "concise")}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs bg-white"
+                  >
+                    <option value="formal">{t("رسمي تنفيذي", "Formal")}</option>
+                    <option value="balanced">{t("متوازن (افتراضي)", "Balanced")}</option>
+                    <option value="concise">{t("مختصر مباشر", "Concise")}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-[#17243A] mb-1">
+                    {t("تفصيل الإجابة", "Verbosity")}
+                  </label>
+                  <select
+                    value={responseVerbosity}
+                    onChange={(e) => setResponseVerbosity(e.target.value as "short" | "medium" | "detailed")}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs bg-white"
+                  >
+                    <option value="short">{t("مقتضب", "Short")}</option>
+                    <option value="medium">{t("متوسط", "Medium")}</option>
+                    <option value="detailed">{t("تفصيلي", "Detailed")}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-[#17243A] mb-1">
+                    {t("تفضيل اللغة", "Language Preference")}
+                  </label>
+                  <select
+                    value={languagePreference}
+                    onChange={(e) => setLanguagePreference(e.target.value as "auto" | "ar" | "en")}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs bg-white"
+                  >
+                    <option value="auto">{t("تلقائي حسب المستخدم", "Auto")}</option>
+                    <option value="ar">{t("العربية", "Arabic")}</option>
+                    <option value="en">{t("الإنجليزية", "English")}</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#17243A] mb-1">
+                  {t("التوجيهات التشغيلية المخصصة للمكتب", "Custom Operational Instructions")}
+                </label>
+                <textarea
+                  rows={5}
+                  value={customInstructions}
+                  onChange={(e) => setCustomInstructions(e.target.value)}
+                  maxLength={2000}
+                  placeholder={t(
+                    "مثال: اعرض ملخص الفواتير المتأخرة بالريال السعودي أولاً، مع إبراز أرقام العقود...",
+                    "Example: Prioritize overdue SAR invoices first and highlight contract codes..."
+                  )}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0c625b] text-white text-xs font-bold disabled:opacity-60 cursor-pointer"
+                >
+                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  <span>{saving ? t("جارٍ الحفظ...", "Saving...") : t("حفظ التوجيهات", "Save Instructions")}</span>
+                </button>
+              </div>
+            </form>
           ) : activeTab === "provider" ? (
             <form onSubmit={handleSaveSettings} className="space-y-4">
               {/* Operation Mode */}
@@ -578,7 +735,7 @@ export function AiSettingsModal({
                       dir="ltr"
                       value={activeModel}
                       onChange={(e) => setActiveModel(e.target.value)}
-                      placeholder="gemini-4-hydrogen"
+                      placeholder="glm-5.3-flash"
                       className="w-full text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 focus:bg-white focus:border-[#167D83] focus:outline-none"
                     />
                     <div className="mt-1.5 flex flex-wrap gap-1">
@@ -657,6 +814,29 @@ export function AiSettingsModal({
                       )}
                     </div>
                   </div>
+
+                  {/* Custom API Base URL (for custom / OpenAI-compatible models) */}
+                  {(operationMode === "openai" || operationMode === "openrouter") && (
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-bold text-[#17243A] mb-1">
+                        {t("رابط نقطة النهاية (API Base URL — للنماذج المخصصة)", "API Base URL (For Custom / OpenAI-Compatible Models)")}
+                      </label>
+                      <input
+                        type="url"
+                        dir="ltr"
+                        value={customBaseUrl}
+                        onChange={(e) => setCustomBaseUrl(e.target.value)}
+                        placeholder="https://preview-chat-f99f80f9-8ca6-4172-a8ef-bd52ea79af7c.space-z.ai/v1"
+                        className="w-full text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 focus:bg-white focus:border-[#167D83] focus:outline-none"
+                      />
+                      <p className="mt-1 text-[10px] text-slate-500">
+                        {t(
+                          "اتركه فارغاً لاستخدام الرابط الافتراضي للمزود، أو أدخل رابط أي منصة متوافقة مع OpenAI (مع كتابة معرف النموذج أعلاه مثل glm-5.3-flash).",
+                          "Leave empty for provider default, or enter any OpenAI-compatible /v1 endpoint alongside your custom Model ID above."
+                        )}
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
 
