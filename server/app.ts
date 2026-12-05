@@ -4,6 +4,7 @@ import {
   applyServerSecurityHeaders,
   applyStrictCorsPolicy,
 } from "./core/security/serverHardening.ts";
+import { isPostgresConfigured } from "./db/postgresPool.ts";
 import { initializeStorageBackend } from "./db/storageHealth.ts";
 import { isProductionRuntime } from "./security.ts";
 
@@ -35,6 +36,12 @@ export function assertProductionSecurityConfig(): void {
     throw new Error(
       "[SECURITY] Refusing to start in production without a strong SESSION_SECRET (>= 32 chars). " +
         "Set SESSION_SECRET in the environment before deploying."
+    );
+  }
+  if (!isPostgresConfigured()) {
+    throw new Error(
+      "[SECURITY] Refusing to start in production without DATABASE_URL configured. " +
+        "Set DATABASE_URL to your PostgreSQL connection string before deploying."
     );
   }
   if ((process.env.NODE_ENV || "").trim().toLowerCase() !== "production") {

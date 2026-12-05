@@ -121,6 +121,7 @@ import {
   withOrderedLocks,
 } from "../engine.ts";
 import {
+  allocateNextCodeNumber,
   appendAuditLog,
   createDefaultNotificationSettings,
   findSessionByTokenHash,
@@ -750,7 +751,7 @@ export function registerFinanceRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/finance/quotes", requireAuth, (req, res, next) => {
+  router.post("/finance/quotes", requireAuth, async (req, res, next) => {
     try {
       assertPerm(req.auth!, ["finance:quote:create", "requests:manage", "office:manage"]);
       const schema = z.object({
@@ -822,11 +823,11 @@ export function registerFinanceRoutes(router: express.Router): void {
         customer.taxNumber = clientTax;
       }
 
-      store.codeCounters.quote += 1;
+      const quoteSeq = await allocateNextCodeNumber("quote");
       const now = new Date().toISOString();
       const quote = {
         id: crypto.randomUUID(),
-        code: `QUO-2026-${store.codeCounters.quote}`,
+        code: `QUO-2026-${quoteSeq}`,
         requestId: request.id,
         customerId: request.customerId,
         amountSar: vatCalc.totalAmountSar,
@@ -920,7 +921,7 @@ export function registerFinanceRoutes(router: express.Router): void {
 
         const dueDays = parsed.data.dueDays ?? settings.defaultInvoiceDueDays;
         const now = new Date().toISOString();
-        store.codeCounters.invoice += 1;
+        const invSeq = await allocateNextCodeNumber("invoice");
         const hasQuoteItems = Array.isArray(quote.lineItems) && quote.lineItems.length > 0;
         const quoteTaxSummary = hasQuoteItems
           ? calculateFinanceTaxSummary(
@@ -949,7 +950,7 @@ export function registerFinanceRoutes(router: express.Router): void {
 
         const invoice = {
           id: crypto.randomUUID(),
-          code: `INV-2026-${store.codeCounters.invoice}`,
+          code: `INV-2026-${invSeq}`,
           requestId: quote.requestId,
           customerId: quote.customerId,
           quoteId: quote.id,
@@ -1023,7 +1024,7 @@ export function registerFinanceRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/finance/invoices", requireAuth, (req, res, next) => {
+  router.post("/finance/invoices", requireAuth, async (req, res, next) => {
     try {
       assertPerm(req.auth!, ["finance:invoice:create", "office:manage"]);
       const schema = z.object({
@@ -1095,12 +1096,12 @@ export function registerFinanceRoutes(router: express.Router): void {
         customer.taxNumber = clientTax;
       }
 
-      store.codeCounters.invoice += 1;
+      const invSeq = await allocateNextCodeNumber("invoice");
       const now = new Date().toISOString();
       const invYear = new Date().getFullYear();
       const invoice = {
         id: crypto.randomUUID(),
-        code: `INV-${invYear}-${store.codeCounters.invoice}`,
+        code: `INV-${invYear}-${invSeq}`,
         requestId: request.id,
         customerId: request.customerId,
         quoteId: parsed.data.quoteId || null,
@@ -1266,11 +1267,11 @@ export function registerFinanceRoutes(router: express.Router): void {
 
             const customer = store.customers.find((c) => c.id === invoice.customerId);
             const now = new Date().toISOString();
-            store.codeCounters.payment += 1;
-            store.codeCounters.voucher += 1;
+            const paySeq = await allocateNextCodeNumber("payment");
+            const vchSeq = await allocateNextCodeNumber("voucher");
             const payId = crypto.randomUUID();
             const vchId = crypto.randomUUID();
-            const voucherCode = `RCV-2026-${store.codeCounters.voucher}`;
+            const voucherCode = `RCV-2026-${vchSeq}`;
             const resolvedRef =
               parsed.data.method === "BANK_TRANSFER"
                 ? methodMeta.resolvedReferenceNo
@@ -1300,7 +1301,7 @@ export function registerFinanceRoutes(router: express.Router): void {
             const pmtYear = new Date().getFullYear();
             const payment = {
               id: payId,
-              code: `PMT-${pmtYear}-${store.codeCounters.payment}`,
+              code: `PMT-${pmtYear}-${paySeq}`,
               invoiceId: invoice.id,
               requestId: invoice.requestId,
               customerId: invoice.customerId,
@@ -1450,15 +1451,15 @@ export function registerFinanceRoutes(router: express.Router): void {
             const invoice = store.invoices.find((i) => i.id === orig.invoiceId);
             const customer = store.customers.find((c) => c.id === orig.customerId);
             const now = new Date().toISOString();
-            store.codeCounters.payment += 1;
-            store.codeCounters.voucher += 1;
+            const paySeq = await allocateNextCodeNumber("payment");
+            const vchSeq = await allocateNextCodeNumber("voucher");
             const revId = crypto.randomUUID();
             const vchId = crypto.randomUUID();
 
             const revYear = new Date().getFullYear();
             const voucher = {
               id: vchId,
-              code: `PAY-${revYear}-${store.codeCounters.voucher}`,
+              code: `PAY-${revYear}-${vchSeq}`,
               type: "PAYMENT" as const,
               status: "APPROVED" as const,
               amountSar: orig.amountSar,
@@ -1472,7 +1473,7 @@ export function registerFinanceRoutes(router: express.Router): void {
             };
             const reversal = {
               id: revId,
-              code: `PMT-${revYear}-${store.codeCounters.payment}`,
+              code: `PMT-${revYear}-${paySeq}`,
               invoiceId: orig.invoiceId,
               requestId: orig.requestId,
               customerId: orig.customerId,
@@ -1662,8 +1663,8 @@ export function registerFinanceRoutes(router: express.Router): void {
               }
 
               const now = new Date().toISOString();
-              store.codeCounters.expense += 1;
-              store.codeCounters.voucher += 1;
+              const expSeq = await allocateNextCodeNumber("expense");
+              const vchSeq = await allocateNextCodeNumber("voucher");
               const expId = crypto.randomUUID();
               const vchId = crypto.randomUUID();
 
@@ -1676,7 +1677,7 @@ export function registerFinanceRoutes(router: express.Router): void {
               }
               const voucher = {
                 id: vchId,
-                code: `PAY-2026-${store.codeCounters.voucher}`,
+                code: `PAY-2026-${vchSeq}`,
                 type: "PAYMENT" as const,
                 status: canAutoApprove ? ("APPROVED" as const) : ("ISSUED" as const),
                 amountSar: expAmount,
@@ -1693,7 +1694,7 @@ export function registerFinanceRoutes(router: express.Router): void {
               };
               const expense = {
                 id: expId,
-                code: `EXP-2026-${store.codeCounters.expense}`,
+                code: `EXP-2026-${expSeq}`,
                 requestId: parsed.data.requestId || null,
                 customerId: resolvedCustomerId,
                 chargeToClient: Boolean(parsed.data.chargeToClient),
@@ -2895,10 +2896,10 @@ export function registerFinanceRoutes(router: express.Router): void {
         async () => {
           const now = new Date().toISOString();
           const amountSar = roundSar(parsed.data.amountSar);
-          store.codeCounters.voucher += 1;
+          const vchSeq = await allocateNextCodeNumber("voucher");
           const vchId = crypto.randomUUID();
           const repId = crypto.randomUUID();
-          const voucherCode = `RCV-2026-${store.codeCounters.voucher}`;
+          const voucherCode = `RCV-2026-${vchSeq}`;
           const repCode = `CREP-2026-${(store.candidateRepayments?.length || 0) + 1}`;
           const targetTreasury = resolveTreasuryAccount(parsed.data.treasuryAccountId, parsed.data.method);
           if (targetTreasury) {
@@ -3175,9 +3176,9 @@ export function registerFinanceRoutes(router: express.Router): void {
         async () => {
           const now = new Date().toISOString();
           const amountSar = roundSar(rec.netSalarySar);
-          store.codeCounters.voucher += 1;
+          const vchSeq = await allocateNextCodeNumber("voucher");
           const vchId = crypto.randomUUID();
-          const voucherCode = `PAY-2026-${store.codeCounters.voucher}`;
+          const voucherCode = `PAY-2026-${vchSeq}`;
           const targetTreasury = resolveTreasuryAccount(parsed.data.treasuryAccountId, parsed.data.method);
           if (targetTreasury) {
             targetTreasury.currentBalanceSar = roundSar(targetTreasury.currentBalanceSar - amountSar);

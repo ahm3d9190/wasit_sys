@@ -116,6 +116,7 @@ import {
   withOrderedLocks,
 } from "../engine.ts";
 import {
+  allocateNextCodeNumber,
   appendAuditLog,
   createDefaultNotificationSettings,
   findSessionByTokenHash,
@@ -637,7 +638,7 @@ export function registerRequestRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/requests", requireAuth, (req, res, next) => {
+  router.post("/requests", requireAuth, async (req, res, next) => {
     try {
       assertPerm(req.auth!, ["requests:manage"]);
       const lineSchema = z.object({
@@ -677,12 +678,12 @@ export function registerRequestRoutes(router: express.Router): void {
       const customer = store.customers.find((c) => c.id === parsed.data.customerId);
       if (!customer) throw new NotFoundError("العميل");
 
-      store.codeCounters.request += 1;
+      const requestSeq = await allocateNextCodeNumber("request");
       const reqId = crypto.randomUUID();
       const now = new Date().toISOString();
       const newReq = {
         id: reqId,
-        code: `REQ-2026-${String(store.codeCounters.request).padStart(3, "0")}`,
+        code: `REQ-2026-${String(requestSeq).padStart(3, "0")}`,
         customerId: customer.id,
         assignedUserId: req.auth!.userId,
         status: "OPEN" as const,
@@ -959,10 +960,10 @@ export function registerRequestRoutes(router: express.Router): void {
 
               if (!offer) {
                 const match = evaluateCandidateMatch(sanitizeCandidate(cand), lineItem);
-                store.codeCounters.offer += 1;
+                const offerSeq = await allocateNextCodeNumber("offer");
                 offer = {
                   id: crypto.randomUUID(),
-                  code: `OFF-2026-${store.codeCounters.offer}`,
+                  code: `OFF-2026-${offerSeq}`,
                   requestId: request.id,
                   lineItemId: lineItem.id,
                   customerId: request.customerId,
@@ -1045,10 +1046,10 @@ export function registerRequestRoutes(router: express.Router): void {
                 }
               }
 
-              store.codeCounters.reservation += 1;
+              const resSeq = await allocateNextCodeNumber("reservation");
               const reservation = {
                 id: crypto.randomUUID(),
-                code: `RSV-2026-${store.codeCounters.reservation}`,
+                code: `RSV-2026-${resSeq}`,
                 offerId: offer.id,
                 requestId: request.id,
                 lineItemId: lineItem.id,
@@ -1075,10 +1076,10 @@ export function registerRequestRoutes(router: express.Router): void {
                 matchingReps.find((u) => u.id === cand.uploadedByUserId) ||
                 matchingReps[0] ||
                 store.users.find((u) => u.roleIds.includes("role-rep") && u.status === "ACTIVE" && !u.deletedAt);
-              store.codeCounters.procedure += 1;
+              const procSeq = await allocateNextCodeNumber("procedure");
               const procedure = {
                 id: crypto.randomUUID(),
-                code: `EXT-2026-${store.codeCounters.procedure}`,
+                code: `EXT-2026-${procSeq}`,
                 reservationId: reservation.id,
                 requestId: request.id,
                 lineItemId: lineItem.id,
@@ -1345,10 +1346,10 @@ export function registerRequestRoutes(router: express.Router): void {
       for (const candId of d.candidateIds || []) {
         const cand = store.candidates.find((c) => c.id === candId && c.status === "AVAILABLE_FOR_MATCHING");
         if (!cand) continue;
-        store.codeCounters.offer += 1;
+        const offerSeq = await allocateNextCodeNumber("offer");
         const evalRes = evaluateCandidateMatch(cand, newLineItem);
         const offerId = crypto.randomUUID();
-        const offerCode = `OFF-2026-${store.codeCounters.offer}`;
+        const offerCode = `OFF-2026-${offerSeq}`;
         store.offers.unshift({
           id: offerId,
           code: offerCode,
@@ -1407,7 +1408,7 @@ export function registerRequestRoutes(router: express.Router): void {
   });
 
   // Bulk Import for Multi-Customer / Multi-Profession Pasted CSV/Tab Data
-  router.post("/requests/bulk-import", requireAuth, (req, res, next) => {
+  router.post("/requests/bulk-import", requireAuth, async (req, res, next) => {
     try {
       assertPerm(req.auth!, ["requests:manage", "customers:manage"]);
       const rowSchema = z.object({
@@ -1507,10 +1508,10 @@ export function registerRequestRoutes(router: express.Router): void {
         if (customer) {
           reusedCustomers++;
         } else {
-          store.codeCounters.customer += 1;
+          const custSeq = await allocateNextCodeNumber("customer");
           customer = {
             id: crypto.randomUUID(),
-            code: `CUS-2026-${String(store.codeCounters.customer).padStart(3, "0")}`,
+            code: `CUS-2026-${String(custSeq).padStart(3, "0")}`,
             customerType: first.customerType,
             fullName: first.customerName,
             companyName: first.customerType === "COMPANY" ? first.customerName : null,
@@ -1529,9 +1530,9 @@ export function registerRequestRoutes(router: express.Router): void {
           createdCustomers++;
         }
 
-        store.codeCounters.request += 1;
+        const reqSeq = await allocateNextCodeNumber("request");
         const reqId = crypto.randomUUID();
-        const code = `REQ-2026-${String(store.codeCounters.request).padStart(3, "0")}`;
+        const code = `REQ-2026-${String(reqSeq).padStart(3, "0")}`;
         store.requests.unshift({
           id: reqId,
           code,
@@ -1799,7 +1800,7 @@ export function registerRequestRoutes(router: express.Router): void {
 
   // Smart Multi-Module Import: populates Customers, Requests + StageRows, Candidates, and External Procedures
   // dynamically based on the uploaded data, with UPDATE / ARCHIVE_AND_REPLACE / SKIP_CONFLICTS resolution.
-  router.post("/requests/smart-import", requireAuth, (req, res, next) => {
+  router.post("/requests/smart-import", requireAuth, async (req, res, next) => {
     try {
       assertPerm(req.auth!, ["requests:manage"]);
       const bodySchema = z.object({
@@ -1883,10 +1884,10 @@ export function registerRequestRoutes(router: express.Router): void {
           summary.reusedCustomers++;
           if (first.location && !customer.city) customer.city = first.location;
         } else {
-          store.codeCounters.customer += 1;
+          const custSeq = await allocateNextCodeNumber("customer");
           customer = {
             id: crypto.randomUUID(),
-            code: `CUS-2026-${String(store.codeCounters.customer).padStart(3, "0")}`,
+            code: `CUS-2026-${String(custSeq).padStart(3, "0")}`,
             customerType: first.customerType,
             fullName: first.customerName,
             companyName: first.customerType === "COMPANY" ? first.customerName : null,
@@ -1946,11 +1947,11 @@ export function registerRequestRoutes(router: express.Router): void {
         const isUpdate = Boolean(existingReq);
         let targetReq = existingReq;
         if (!targetReq) {
-          store.codeCounters.request += 1;
+          const reqSeq = await allocateNextCodeNumber("request");
           const newId = crypto.randomUUID();
           targetReq = {
             id: newId,
-            code: `REQ-2026-${String(store.codeCounters.request).padStart(3, "0")}`,
+            code: `REQ-2026-${String(reqSeq).padStart(3, "0")}`,
             customerId: customer.id,
             assignedUserId: req.auth!.userId,
             status: "OPEN",
@@ -2082,11 +2083,11 @@ export function registerRequestRoutes(router: express.Router): void {
               cand.updatedAt = now;
               summary.updatedCandidates++;
             } else {
-              store.codeCounters.candidate += 1;
-              const rawPassport = r.candidateNumber.trim() || `IMP${store.codeCounters.candidate}`;
+              const candSeq = await allocateNextCodeNumber("candidate");
+              const rawPassport = r.candidateNumber.trim() || `IMP${candSeq}`;
               cand = {
                 id: crypto.randomUUID(),
-                code: r.candidateNumber.trim() || `CND-2026-${String(store.codeCounters.candidate).padStart(3, "0")}`,
+                code: r.candidateNumber.trim() || `CND-2026-${String(candSeq).padStart(3, "0")}`,
                 fullName: candName,
                 nationality: r.nationality.trim() || "غير محددة",
                 profession: r.specialization.trim() || r.visaType.trim() || "تخصص غير محدد",
@@ -2145,12 +2146,12 @@ export function registerRequestRoutes(router: express.Router): void {
                 else summary.updatedProcedures++;
                 linkedProcedureId = proc.id;
               } else {
-                store.codeCounters.reservation += 1;
+                const resSeq = await allocateNextCodeNumber("reservation");
                 const resId = crypto.randomUUID();
                 store.reservations.unshift({
                   id: resId,
-                  code: `RES-2026-${String(store.codeCounters.reservation).padStart(3, "0")}`,
-                  offerId: `IMP-OFF-${store.codeCounters.reservation}`,
+                  code: `RES-2026-${String(resSeq).padStart(3, "0")}`,
+                  offerId: `IMP-OFF-${resSeq}`,
                   requestId: targetReq.id,
                   lineItemId,
                   customerId: customer.id,
@@ -2167,11 +2168,11 @@ export function registerRequestRoutes(router: express.Router): void {
                   updatedAt: now,
                 });
 
-                store.codeCounters.procedure += 1;
+                const procSeq = await allocateNextCodeNumber("procedure");
                 const procId = crypto.randomUUID();
                 store.procedures.unshift({
                   id: procId,
-                  code: `PRC-2026-${String(store.codeCounters.procedure).padStart(3, "0")}`,
+                  code: `PRC-2026-${String(procSeq).padStart(3, "0")}`,
                   reservationId: resId,
                   requestId: targetReq.id,
                   lineItemId,
@@ -2616,7 +2617,7 @@ export function registerRequestRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/offers", requireAuth, (req, res, next) => {
+  router.post("/offers", requireAuth, async (req, res, next) => {
     try {
       assertPerm(req.auth!, ["requests:manage"]);
       const schema = z.object({
@@ -2663,14 +2664,14 @@ export function registerRequestRoutes(router: express.Router): void {
       }
 
       const match = evaluateCandidateMatch(sanitizeCandidate(cand), lineItem);
-      store.codeCounters.offer += 1;
+      const offerSeq = await allocateNextCodeNumber("offer");
       const now = new Date().toISOString();
       const validityDays = Math.max(1, Number(store.office.settings.offerValidityDays || 5));
       const expiresAt = new Date(Date.now() + validityDays * 86_400_000).toISOString();
 
       const offer = {
         id: crypto.randomUUID(),
-        code: `OFF-2026-${store.codeCounters.offer}`,
+        code: `OFF-2026-${offerSeq}`,
         requestId: request.id,
         lineItemId: lineItem.id,
         customerId: request.customerId,
@@ -3057,10 +3058,10 @@ export function registerRequestRoutes(router: express.Router): void {
               }
 
               // 4. Create Active Reservation
-              store.codeCounters.reservation += 1;
+              const resSeq = await allocateNextCodeNumber("reservation");
               const reservation = {
                 id: crypto.randomUUID(),
-                code: `RSV-2026-${store.codeCounters.reservation}`,
+                code: `RSV-2026-${resSeq}`,
                 offerId: offer.id,
                 requestId: request.id,
                 lineItemId: lineItem.id,
@@ -3088,10 +3089,10 @@ export function registerRequestRoutes(router: express.Router): void {
                 matchingReps.find((u) => u.id === candidate.uploadedByUserId) ||
                 matchingReps[0] ||
                 store.users.find((u) => u.roleIds.includes("role-rep") && u.status === "ACTIVE" && !u.deletedAt);
-              store.codeCounters.procedure += 1;
+              const procSeq = await allocateNextCodeNumber("procedure");
               const procedure = {
                 id: crypto.randomUUID(),
-                code: `EXT-2026-${store.codeCounters.procedure}`,
+                code: `EXT-2026-${procSeq}`,
                 reservationId: reservation.id,
                 requestId: request.id,
                 lineItemId: lineItem.id,

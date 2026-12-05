@@ -104,8 +104,10 @@ export const COLLECTION_TABLE_MAP: CollectionMapping[] = [
 
 const ALLOWED_TABLE_SET = new Set<string>([
   "wasit_kv_state",
+  "wasit_code_sequences",
   "schema_migrations",
   ...COLLECTION_TABLE_MAP.map((m) => m.table),
+  "bot_engine_config",
 ]);
 
 export function assertAllowedTable(tableName: string): string {
@@ -114,6 +116,43 @@ export function assertAllowedTable(tableName: string): string {
   }
   return tableName;
 }
+
+export type CodeCounterKey = keyof DatabaseState["codeCounters"];
+
+export interface CodeCounterTarget {
+  table: PostgresCollectionTable;
+  recycleEntityTypes: string[];
+}
+
+export const CODE_COUNTER_TABLE_MAP: Record<CodeCounterKey, CodeCounterTarget> = {
+  customer: { table: "customers", recycleEntityTypes: ["CUSTOMER"] },
+  candidate: { table: "candidates", recycleEntityTypes: ["CANDIDATE"] },
+  request: { table: "requests", recycleEntityTypes: ["REQUEST"] },
+  offer: { table: "offers", recycleEntityTypes: [] },
+  reservation: { table: "reservations", recycleEntityTypes: [] },
+  procedure: { table: "procedures", recycleEntityTypes: [] },
+  quote: { table: "quotes", recycleEntityTypes: ["FINANCE_QUOTE"] },
+  invoice: { table: "invoices", recycleEntityTypes: ["FINANCE_INVOICE"] },
+  payment: { table: "payments", recycleEntityTypes: [] },
+  expense: { table: "expenses", recycleEntityTypes: ["FINANCE_EXPENSE"] },
+  voucher: { table: "vouchers", recycleEntityTypes: [] },
+  ticket: { table: "support_tickets", recycleEntityTypes: ["SUPPORT_TICKET"] },
+};
+
+const STORE_KEY_BY_CODE_COUNTER: Record<CodeCounterKey, string> = {
+  customer: "customers",
+  candidate: "candidates",
+  request: "requests",
+  offer: "offers",
+  reservation: "reservations",
+  procedure: "procedures",
+  quote: "quotes",
+  invoice: "invoices",
+  payment: "payments",
+  expense: "expenses",
+  voucher: "vouchers",
+  ticket: "supportTickets",
+};
 
 /**
  * Scalar / singleton keys stored in wasit_kv_state.
@@ -139,6 +178,18 @@ const KV_SCALAR_KEYS = [
   "devPortal",
 ] as const;
 
+let lastSyncedRevision = 0;
+const lastSyncedSerialized = new Map<string, string>();
+
+export function getLastSyncedPostgresRevision(): number {
+  return lastSyncedRevision;
+}
+
+export function resetPostgresSyncTracking(): void {
+  lastSyncedRevision = 0;
+  lastSyncedSerialized.clear();
+}
+
 function resolveRowId(item: unknown, index: number): string {
   if (item && typeof item === "object") {
     const obj = item as Record<string, unknown>;
@@ -161,29 +212,89 @@ function resolveRowId(item: unknown, index: number): string {
   return `row-${index}`;
 }
 
+export function extractTrailingCodeNumber(code: unknown): number {
+  if (typeof code !== "string" || !code.trim()) return 0;
+  const match = code.trim().match(/(\d+)$/);
+  if (!match) return 0;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+export function reconcileCodeCountersFromState(state: Record<string, unknown>): void {
+  const existing = (state.codeCounters && typeof state.codeCounters === "object"
+    ? state.codeCounters
+    : {}) as Record<string, number>;
+  const recycleBin = Array.isArray(state.recycleBin) ? state.recycleBin : [];
+
+  for (const counterKey of Object.keys(CODE_COUNTER_TABLE_MAP) as CodeCounterKey[]) {
+    const storeKey = STORE_KEY_BY_CODE_COUNTER[counterKey];
+    const target = CODE_COUNTER_TABLE_MAP[counterKey];
+    let maxVal = Number(existing[counterKey] || 0);
+    if (!Number.isFinite(maxVal) || maxVal < 0) maxVal = 0;
+
+    const collection = state[storeKey];
+    if (Array.isArray(collection)) {
+      for (const item of collection) {
+        if (item && typeof item === "object") {
+          const n = extractTrailingCodeNumber((item as Record<string, unknown>).code);
+          if (n > maxVal) maxVal = n;
+        }
+      }
+    }
+
+    if (target.recycleEntityTypes.length > 0 && recycleBin.length > 0) {
+      for (const binItem of recycleBin) {
+        if (binItem && typeof binItem === "object") {
+          const rec = binItem as Record<string, unknown>;
+          if (
+            typeof rec.entityType === "string" &&
+            target.recycleEntityTypes.includes(rec.entityType) &&
+            rec.payload &&
+            typeof rec.payload === "object"
+          ) {
+            const n = extractTrailingCodeNumber((rec.payload as Record<string, unknown>).code);
+            if (n > maxVal) maxVal = n;
+          }
+        }
+      }
+    }
+
+    existing[counterKey] = maxVal;
+  }
+
+  state.codeCounters = existing;
+}
+
 async function syncCollectionTable(
   client: PoolClient,
   table: PostgresCollectionTable,
   items: unknown[]
 ): Promise<void> {
-  if (table === "sessions") {
+  const safeTable = assertAllowedTable(table);
+  if (safeTable === "sessions") {
     if (Array.isArray(items) && items.length > 0) {
+      const deduped = new Map<string, unknown>();
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
-        const id = resolveRowId(item, i);
-        await client.query(
-          `INSERT INTO sessions (id, data, updated_at)
-           VALUES ($1, $2::jsonb, NOW())
-           ON CONFLICT (id) DO UPDATE SET
-             data = CASE
-               WHEN COALESCE((sessions.data->>'isRevoked')::boolean, false)
-                 THEN jsonb_set(EXCLUDED.data, '{isRevoked}', 'true'::jsonb)
-               ELSE EXCLUDED.data
-             END,
-             updated_at = NOW()`,
-          [id, JSON.stringify(item)]
-        );
+        deduped.set(resolveRowId(item, i), item);
       }
+      const ids = Array.from(deduped.keys());
+      const rows = Array.from(deduped.values());
+      await client.query(
+        `INSERT INTO sessions (id, data, updated_at)
+         SELECT k.id, v.data, NOW()
+         FROM jsonb_array_elements_text($1::jsonb) WITH ORDINALITY AS k(id, ord)
+         JOIN jsonb_array_elements($2::jsonb) WITH ORDINALITY AS v(data, ord)
+           ON k.ord = v.ord
+         ON CONFLICT (id) DO UPDATE SET
+           data = CASE
+             WHEN COALESCE((sessions.data->>'isRevoked')::boolean, false)
+               THEN jsonb_set(EXCLUDED.data, '{isRevoked}', 'true'::jsonb)
+             ELSE EXCLUDED.data
+           END,
+           updated_at = NOW()`,
+        [JSON.stringify(ids), JSON.stringify(rows)]
+      );
     }
     await client.query(
       `DELETE FROM sessions
@@ -194,65 +305,129 @@ async function syncCollectionTable(
   }
 
   if (!Array.isArray(items) || items.length === 0) {
-    await client.query(`DELETE FROM ${table}`);
+    await client.query(`DELETE FROM ${safeTable}`);
     return;
   }
 
-  const ids: string[] = [];
+  const deduped = new Map<string, unknown>();
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
-    const id = resolveRowId(item, i);
-    ids.push(id);
-    await client.query(
-      `INSERT INTO ${table} (id, data, updated_at)
-       VALUES ($1, $2::jsonb, NOW())
-       ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
-      [id, JSON.stringify(item)]
-    );
+    deduped.set(resolveRowId(item, i), item);
   }
+  const ids = Array.from(deduped.keys());
+  const rows = Array.from(deduped.values());
 
-  await client.query(`DELETE FROM ${table} WHERE NOT (id = ANY($1::text[]))`, [ids]);
+  await client.query(
+    `INSERT INTO ${safeTable} (id, data, updated_at)
+     SELECT k.id, v.data, NOW()
+     FROM jsonb_array_elements_text($1::jsonb) WITH ORDINALITY AS k(id, ord)
+     JOIN jsonb_array_elements($2::jsonb) WITH ORDINALITY AS v(data, ord)
+       ON k.ord = v.ord
+     ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+    [JSON.stringify(ids), JSON.stringify(rows)]
+  );
+
+  await client.query(`DELETE FROM ${safeTable} WHERE NOT (id = ANY($1::text[]))`, [ids]);
+}
+
+export interface SavePostgresOptions {
+  changedOnly?: boolean;
 }
 
 /**
- * Atomically persists the full DatabaseState to PostgreSQL.
+ * Atomically persists DatabaseState (or only modified slices when changedOnly=true) to PostgreSQL.
  */
 export async function saveDatabaseStateToPostgres(
   state: DatabaseState,
-  pool: Pool = getPostgresPool()
+  pool: Pool = getPostgresPool(),
+  options: SavePostgresOptions = {}
 ): Promise<void> {
+  const canDiff = Boolean(options.changedOnly && lastSyncedSerialized.size > 0);
+  const record = state as unknown as Record<string, unknown>;
+
+  const pendingKvWrites: Array<{ key: string; serialized: string }> = [];
+  for (const key of KV_SCALAR_KEYS) {
+    const val = record[key];
+    if (val === undefined) continue;
+    const serialized = JSON.stringify(val);
+    if (!canDiff || lastSyncedSerialized.get(`kv:${key}`) !== serialized) {
+      pendingKvWrites.push({ key, serialized });
+    }
+  }
+
+  const pendingCollections: Array<{ mapping: CollectionMapping; items: unknown[]; serialized: string }> = [];
+  for (const mapping of COLLECTION_TABLE_MAP) {
+    const arr = Array.isArray(record[mapping.storeKey]) ? (record[mapping.storeKey] as unknown[]) : [];
+    const serialized = JSON.stringify(arr);
+    if (!canDiff || lastSyncedSerialized.get(`col:${mapping.storeKey}`) !== serialized) {
+      pendingCollections.push({ mapping, items: arr, serialized });
+    }
+  }
+
+  const botConfigChanged =
+    Boolean(state.botEngineConfig) &&
+    (!canDiff ||
+      pendingKvWrites.some((item) => item.key === "botEngineConfig"));
+
+  if (canDiff && pendingKvWrites.length === 0 && pendingCollections.length === 0 && !botConfigChanged) {
+    return;
+  }
+
   const client = await pool.connect();
+  let newRevision = lastSyncedRevision + 1;
   try {
     await client.query("BEGIN");
 
-    const record = state as unknown as Record<string, unknown>;
-    for (const key of KV_SCALAR_KEYS) {
-      const val = record[key];
-      if (val !== undefined) {
-        await client.query(
-          `INSERT INTO wasit_kv_state (key, value, updated_at)
-           VALUES ($1, $2::jsonb, NOW())
-           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-          [key, JSON.stringify(val)]
-        );
-      }
+    for (const kv of pendingKvWrites) {
+      await client.query(
+        `INSERT INTO wasit_kv_state (key, value, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [kv.key, kv.serialized]
+      );
     }
 
     // Also mirror botEngineConfig into its dedicated table for direct SQL observability
-    if (state.botEngineConfig) {
+    if (botConfigChanged && state.botEngineConfig) {
       await syncCollectionTable(client, "bot_engine_config", [
         { id: "default", ...state.botEngineConfig },
       ]);
     }
 
-    for (const mapping of COLLECTION_TABLE_MAP) {
-      const arr = record[mapping.storeKey];
-      await syncCollectionTable(client, mapping.table, Array.isArray(arr) ? arr : []);
+    for (const col of pendingCollections) {
+      await syncCollectionTable(client, col.mapping.table, col.items);
+    }
+
+    const revRes = await client.query<{ rev: string }>(
+      `INSERT INTO wasit_kv_state (key, value, updated_at)
+       VALUES ('__pg_revision', '2'::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE SET
+         value = to_jsonb((
+           CASE
+             WHEN jsonb_typeof(wasit_kv_state.value) = 'number'
+               THEN (wasit_kv_state.value #>> '{}')::bigint
+             ELSE 1
+           END
+         ) + 1),
+         updated_at = NOW()
+       RETURNING (value #>> '{}')::text AS rev`
+    );
+    const parsedRev = Number(revRes.rows[0]?.rev || 0);
+    if (Number.isFinite(parsedRev) && parsedRev > 0) {
+      newRevision = parsedRev;
     }
 
     await client.query("COMMIT");
+
+    lastSyncedRevision = newRevision;
+    for (const kv of pendingKvWrites) {
+      lastSyncedSerialized.set(`kv:${kv.key}`, kv.serialized);
+    }
+    for (const col of pendingCollections) {
+      lastSyncedSerialized.set(`col:${col.mapping.storeKey}`, col.serialized);
+    }
   } catch (err) {
-    await client.query("ROLLBACK");
+    await client.query("ROLLBACK").catch(() => {});
     throw err;
   } finally {
     client.release();
@@ -260,34 +435,73 @@ export async function saveDatabaseStateToPostgres(
 }
 
 /**
- * Loads DatabaseState from PostgreSQL. Returns null if the database is uninitialized (no office key).
+ * Reads the current global PostgreSQL revision number for multi-instance staleness checks.
+ */
+export async function getPostgresRevision(pool: Pool = getPostgresPool()): Promise<number> {
+  const res = await pool.query<{ rev: string | null }>(
+    `SELECT (value #>> '{}')::text AS rev FROM wasit_kv_state WHERE key = '__pg_revision' LIMIT 1`
+  );
+  const parsed = Number(res.rows[0]?.rev || 0);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+/**
+ * Loads DatabaseState from PostgreSQL in a single UNION ALL round trip.
+ * Returns null if the database is uninitialized (no office key).
  */
 export async function loadDatabaseStateFromPostgres(
   pool: Pool = getPostgresPool()
 ): Promise<DatabaseState | null> {
   const client = await pool.connect();
   try {
-    const kvRes = await client.query<{ key: string; value: unknown }>(
-      "SELECT key, value FROM wasit_kv_state"
+    const unionParts = [
+      `SELECT 'kv'::text AS kind, key AS k, value AS v FROM wasit_kv_state`,
+      ...COLLECTION_TABLE_MAP.map(
+        (m) =>
+          `SELECT 'col'::text AS kind, '${m.storeKey}'::text AS k, COALESCE(jsonb_agg(data ORDER BY updated_at ASC), '[]'::jsonb) AS v FROM ${assertAllowedTable(m.table)}`
+      ),
+    ];
+
+    const res = await client.query<{ kind: "kv" | "col"; k: string; v: unknown }>(
+      unionParts.join("\nUNION ALL\n")
     );
-    if (kvRes.rows.length === 0) {
+
+    if (res.rows.length === 0) {
       return null;
     }
 
     const loaded: Record<string, unknown> = {};
-    for (const row of kvRes.rows) {
-      loaded[row.key] = row.value;
+    let loadedRev = 1;
+
+    for (const row of res.rows) {
+      if (row.kind === "kv") {
+        if (row.k === "__pg_revision") {
+          const parsed = Number(row.v || 1);
+          if (Number.isFinite(parsed) && parsed > 0) loadedRev = parsed;
+          continue;
+        }
+        loaded[row.k] = row.v;
+      } else {
+        loaded[row.k] = Array.isArray(row.v) ? row.v : [];
+      }
     }
 
     if (!loaded.office) {
       return null;
     }
 
+    reconcileCodeCountersFromState(loaded);
+
+    lastSyncedRevision = loadedRev;
+    lastSyncedSerialized.clear();
+    for (const key of KV_SCALAR_KEYS) {
+      if (loaded[key] !== undefined) {
+        lastSyncedSerialized.set(`kv:${key}`, JSON.stringify(loaded[key]));
+      }
+    }
     for (const mapping of COLLECTION_TABLE_MAP) {
-      const res = await client.query<{ data: unknown }>(
-        `SELECT data FROM ${mapping.table} ORDER BY updated_at ASC`
-      );
-      loaded[mapping.storeKey] = res.rows.map((r) => r.data);
+      const arr = Array.isArray(loaded[mapping.storeKey]) ? loaded[mapping.storeKey] : [];
+      lastSyncedSerialized.set(`col:${mapping.storeKey}`, JSON.stringify(arr));
     }
 
     return loaded as unknown as DatabaseState;
@@ -297,36 +511,87 @@ export async function loadDatabaseStateFromPostgres(
 }
 
 /**
- * Returns row counts for all PostgreSQL collection tables using Latin digits (0-9).
+ * Atomically allocates the next serial code number in PostgreSQL across all serverless instances,
+ * scanning the authoritative table + recycle_bin + existing sequence ceiling to guarantee uniqueness.
+ */
+export async function allocateNextCodeCounterInPostgres(
+  counterKey: CodeCounterKey,
+  minFloor = 0,
+  pool: Pool = getPostgresPool()
+): Promise<number> {
+  const target = CODE_COUNTER_TABLE_MAP[counterKey];
+  if (!target) {
+    throw new Error(`[WASIT PG] عداد الأكواد غير معروف: ${String(counterKey)}`);
+  }
+  const safeTable = assertAllowedTable(target.table);
+  const safeRecycleTable = assertAllowedTable("recycle_bin");
+  assertAllowedTable("wasit_code_sequences");
+
+  const maxTableRes = await pool.query<{ max_num: string | null }>(
+    `SELECT COALESCE(MAX((regexp_match(data->>'code', '(\\d+)$'))[1]::bigint), 0)::text AS max_num FROM ${safeTable}`
+  );
+  let maxObserved = Math.max(0, Number(maxTableRes.rows[0]?.max_num || 0), minFloor);
+
+  if (target.recycleEntityTypes.length > 0) {
+    const maxRecycleRes = await pool.query<{ max_num: string | null }>(
+      `SELECT COALESCE(MAX((regexp_match(data->'payload'->>'code', '(\\d+)$'))[1]::bigint), 0)::text AS max_num
+       FROM ${safeRecycleTable}
+       WHERE data->>'entityType' = ANY($1::text[])`,
+      [target.recycleEntityTypes]
+    );
+    maxObserved = Math.max(maxObserved, Number(maxRecycleRes.rows[0]?.max_num || 0));
+  }
+
+  const seqRes = await pool.query<{ next_val: string }>(
+    `INSERT INTO wasit_code_sequences (name, last_val, updated_at)
+     VALUES ($1, $2::bigint + 1, NOW())
+     ON CONFLICT (name) DO UPDATE SET
+       last_val = GREATEST(wasit_code_sequences.last_val, $2::bigint) + 1,
+       updated_at = NOW()
+     RETURNING last_val::text AS next_val`,
+    [counterKey, String(maxObserved)]
+  );
+  const nextVal = Number(seqRes.rows[0]?.next_val || maxObserved + 1);
+  return Number.isFinite(nextVal) && nextVal > 0 ? nextVal : maxObserved + 1;
+}
+
+/**
+ * Returns live row counts for all PostgreSQL collection tables using a single UNION ALL query.
  */
 export async function getPostgresCollectionCounts(
   pool: Pool = getPostgresPool()
 ): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
-  const client = await pool.connect();
-  try {
-    for (const table of POSTGRES_COLLECTION_TABLES) {
-      const res = await client.query<{ cnt: string }>(`SELECT COUNT(*)::text AS cnt FROM ${table}`);
-      counts[table] = Number(res.rows[0]?.cnt || 0);
-    }
-    return counts;
-  } finally {
-    client.release();
+  for (const table of POSTGRES_COLLECTION_TABLES) {
+    counts[table] = 0;
   }
+
+  const sql = POSTGRES_COLLECTION_TABLES.map(
+    (table) =>
+      `SELECT '${assertAllowedTable(table)}'::text AS tbl, COUNT(*)::bigint AS cnt FROM ${assertAllowedTable(table)}`
+  ).join("\nUNION ALL\n");
+
+  const res = await pool.query<{ tbl: string; cnt: string }>(sql);
+  for (const row of res.rows) {
+    counts[row.tbl] = Number(row.cnt || 0);
+  }
+  return counts;
 }
 
 let saveQueue: Promise<void> = Promise.resolve();
 
 /**
- * Enqueues a non-blocking PostgreSQL persistence write, preserving strict ordering.
+ * Enqueues a sequential PostgreSQL persistence write (diff-aware when baseline revision is synced).
  */
-export function enqueuePostgresSave(state: DatabaseState): void {
+export function enqueuePostgresSave(
+  state: DatabaseState,
+  options: SavePostgresOptions = { changedOnly: true }
+): Promise<void> {
   const snapshot = structuredClone(state);
   saveQueue = saveQueue
-    .then(() => saveDatabaseStateToPostgres(snapshot))
-    .catch((err) => {
-      console.error("[WASIT PG] Failed to persist state to PostgreSQL:", err instanceof Error ? err.message : err);
-    });
+    .catch(() => {})
+    .then(() => saveDatabaseStateToPostgres(snapshot, getPostgresPool(), options));
+  return saveQueue;
 }
 
 /**

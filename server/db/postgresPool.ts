@@ -43,6 +43,10 @@ export function getPostgresPool(): Pool {
   return poolInstance;
 }
 
+export function setPostgresPoolForTesting(pool: Pool | null): void {
+  poolInstance = pool;
+}
+
 /**
  * Validates PostgreSQL connectivity without exposing connection strings or credentials.
  */

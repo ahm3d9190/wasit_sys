@@ -2,6 +2,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import crypto from "crypto";
+import { AsyncLocalStorage } from "async_hooks";
 import type {
   AccountClosureRequest,
   AppearanceSettings,
@@ -79,10 +80,16 @@ import { normalizePasswordInput } from "../src/shared/inputSanitizers.ts";
 import { computeAgeFromDob } from "./engine.ts";
 import { isPostgresConfigured } from "./db/postgresPool.ts";
 import {
+  allocateNextCodeCounterInPostgres,
+  type CodeCounterKey,
   enqueuePostgresSave,
   findSessionInPostgres,
   findUserInPostgres,
   flushPostgresSave,
+  getLastSyncedPostgresRevision,
+  getPostgresRevision,
+  loadDatabaseStateFromPostgres,
+  reconcileCodeCountersFromState,
   revokeSessionInPostgres,
   revokeUserSessionsInPostgres,
   upsertSessionInPostgres,
@@ -2017,11 +2024,103 @@ export async function revokeUserSessionsAuthoritative(
   return count;
 }
 
-export async function saveStoreAndFlush(): Promise<void> {
-  saveStore();
-  if (isPostgresConfigured()) {
+interface PgRequestContextState {
+  dirty: boolean;
+}
+
+const pgRequestContext = new AsyncLocalStorage<PgRequestContextState>();
+let postgresDirtyFlag = false;
+let postgresSyncInFlight: Promise<boolean> | null = null;
+
+export function runWithPostgresRequestContext<T>(fn: () => T): T {
+  return pgRequestContext.run({ dirty: false }, fn);
+}
+
+export function hasPendingPostgresWrite(): boolean {
+  const ctx = pgRequestContext.getStore();
+  return Boolean((ctx && ctx.dirty) || postgresDirtyFlag);
+}
+
+export async function commitPostgresStoreNow(): Promise<void> {
+  if (!stateCache || !isPostgresConfigured()) return;
+  const ctx = pgRequestContext.getStore();
+  const hadDirty = Boolean((ctx && ctx.dirty) || postgresDirtyFlag);
+  if (ctx) ctx.dirty = false;
+  postgresDirtyFlag = false;
+  if (hadDirty) {
+    await enqueuePostgresSave(stateCache, { changedOnly: true });
+  } else {
     await flushPostgresSave();
   }
+}
+
+export async function syncStoreFromPostgresIfStale(): Promise<boolean> {
+  if (!isPostgresConfigured()) return false;
+  await flushPostgresSave().catch(() => {});
+
+  const pgRev = await getPostgresRevision();
+  const localRev = getLastSyncedPostgresRevision();
+  if (stateCache && pgRev > 0 && pgRev === localRev) {
+    return false;
+  }
+
+  if (!postgresSyncInFlight) {
+    postgresSyncInFlight = (async () => {
+      const fresh = await loadDatabaseStateFromPostgres();
+      if (fresh) {
+        hydrateStoreState(fresh);
+        return true;
+      }
+      return false;
+    })().finally(() => {
+      postgresSyncInFlight = null;
+    });
+  }
+
+  return postgresSyncInFlight;
+}
+
+export async function allocateNextCodeNumber(counterKey: CodeCounterKey): Promise<number> {
+  const store = getStore();
+  reconcileCodeCountersFromState(store as unknown as Record<string, unknown>);
+  const localFloor = Number(store.codeCounters?.[counterKey] || 0);
+
+  if (isPostgresConfigured()) {
+    const nextNum = await allocateNextCodeCounterInPostgres(counterKey, localFloor);
+    if (!store.codeCounters) {
+      store.codeCounters = {
+        customer: 0,
+        candidate: 0,
+        request: 0,
+        offer: 0,
+        reservation: 0,
+        procedure: 0,
+        quote: 0,
+        invoice: 0,
+        payment: 0,
+        expense: 0,
+        voucher: 0,
+        ticket: 0,
+      };
+    }
+    store.codeCounters[counterKey] = Math.max(localFloor, nextNum);
+    return nextNum;
+  }
+
+  const nextNum = localFloor + 1;
+  store.codeCounters[counterKey] = nextNum;
+  return nextNum;
+}
+
+export async function saveStoreAndFlush(): Promise<void> {
+  if (isPostgresConfigured()) {
+    const ctx = pgRequestContext.getStore();
+    if (ctx) ctx.dirty = true;
+    postgresDirtyFlag = true;
+    await commitPostgresStoreNow();
+    return;
+  }
+  saveStore();
 }
 
 export function pruneExpiredSessions(store: DatabaseState): number {
@@ -2090,18 +2189,21 @@ export function reencryptLegacyEncryptedFields(root: unknown): number {
 
 export function getStore(): DatabaseState {
   if (stateCache) return stateCache;
-  const vaultDir = getActiveVaultDir();
-  const activeStateFile = getActiveStateFilePath();
-  try {
-    fs.mkdirSync(vaultDir, { recursive: true });
-  } catch {
-    // Continue safely with read/in-memory mode
+  let readableStateFile: string | null = null;
+  if (!isPostgresConfigured()) {
+    const vaultDir = getActiveVaultDir();
+    const activeStateFile = getActiveStateFilePath();
+    try {
+      fs.mkdirSync(vaultDir, { recursive: true });
+    } catch {
+      // Continue safely with read/in-memory mode
+    }
+    readableStateFile = fs.existsSync(activeStateFile)
+      ? activeStateFile
+      : fs.existsSync(DEFAULT_STATE_FILE)
+        ? DEFAULT_STATE_FILE
+        : null;
   }
-  const readableStateFile = fs.existsSync(activeStateFile)
-    ? activeStateFile
-    : fs.existsSync(DEFAULT_STATE_FILE)
-      ? DEFAULT_STATE_FILE
-      : null;
   if (readableStateFile) {
     try {
       const raw = fs.readFileSync(readableStateFile, "utf8");
@@ -2931,7 +3033,9 @@ export function getStore(): DatabaseState {
   }
   stateCache = createInitialSeedState();
   rebuildSessionIndex(stateCache);
-  saveStore();
+  if (!isPostgresConfigured()) {
+    saveStore();
+  }
   return stateCache;
 }
 
@@ -3003,7 +3107,19 @@ export function getWalSizeBytesForHealth(): number {
 export function saveStore(): void {
   if (!stateCache) return;
   if (isPostgresConfigured()) {
-    enqueuePostgresSave(stateCache);
+    const ctx = pgRequestContext.getStore();
+    if (ctx) {
+      ctx.dirty = true;
+      postgresDirtyFlag = true;
+      return;
+    }
+    postgresDirtyFlag = false;
+    void enqueuePostgresSave(stateCache, { changedOnly: true }).catch((err) => {
+      console.error(
+        "[WASIT PG] Failed to persist state to PostgreSQL:",
+        err instanceof Error ? err.message : err
+      );
+    });
     return;
   }
   const writeToDir = (dir: string): void => {

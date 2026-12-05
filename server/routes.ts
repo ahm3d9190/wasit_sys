@@ -10,7 +10,16 @@ import {
   recordTelemetryError,
 } from "./devConsole.ts";
 import { AppError, ValidationError } from "./security.ts";
-import { appendAuditLog, getStore, saveStore } from "./store.ts";
+import { isPostgresConfigured } from "./db/postgresPool.ts";
+import {
+  appendAuditLog,
+  commitPostgresStoreNow,
+  getStore,
+  hasPendingPostgresWrite,
+  runWithPostgresRequestContext,
+  saveStore,
+  syncStoreFromPostgresIfStale,
+} from "./store.ts";
 import { createAiRouter } from "./ai/aiRoutes.ts";
 import type { TelemetryErrorSource } from "../src/shared/types.ts";
 import { assertPerm, getClientIp, requireAuth } from "./middleware/auth.ts";
@@ -125,6 +134,196 @@ export function createApiRouter(): express.Router {
 
   // Sanitize incoming JSON payload strings against XSS vectors
   router.use(sanitizeJsonBodyMiddleware);
+
+  // Request-scoped PostgreSQL staleness sync + atomic pre-response commit & activity logging
+  router.use((req, res, next) => {
+    const cleanPath = req.path.split("?")[0].toLowerCase();
+    const skipPgSync =
+      cleanPath === "/health" ||
+      cleanPath === "/telemetry/client-error" ||
+      cleanPath === "/system/network-origin";
+
+    runWithPostgresRequestContext(() => {
+      const proceedWithHooks = () => {
+        const originalJson = res.json.bind(res);
+        const originalSend = res.send.bind(res);
+        const originalEnd = res.end.bind(res);
+
+        let flushState: "idle" | "flushing" | "done" = "idle";
+
+        const prepareMutationSideEffects = (body: unknown) => {
+          if (res.locals.__pgPrepared) return;
+          res.locals.__pgPrepared = true;
+          const method = req.method.toUpperCase();
+          if (["GET", "HEAD", "OPTIONS"].includes(method)) return;
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            const reqCleanPath = req.path.split("?")[0];
+            if (
+              !reqCleanPath.startsWith("/auth/") &&
+              !reqCleanPath.startsWith("/telemetry/") &&
+              !reqCleanPath.startsWith("/dev/") &&
+              reqCleanPath !== "/dev"
+            ) {
+              try {
+                autoLogSuccessfulMutation(req, res, body);
+              } catch {
+                // never break response
+              }
+            }
+          }
+        };
+
+        const emitSseBroadcast = () => {
+          if (res.locals.__sseBroadcasted) return;
+          res.locals.__sseBroadcasted = true;
+          const method = req.method.toUpperCase();
+          if (["GET", "HEAD", "OPTIONS"].includes(method)) return;
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            try {
+              const reqCleanPath = req.path.split("?")[0];
+              if (
+                !reqCleanPath.startsWith("/auth/") &&
+                !reqCleanPath.startsWith("/telemetry/") &&
+                !reqCleanPath.startsWith("/dev/") &&
+                reqCleanPath !== "/dev"
+              ) {
+                const auth = (req as unknown as { auth?: { userId: string } }).auth;
+                const scope = reqCleanPath.split("/").filter(Boolean)[0] || "unknown";
+                const event: DataChangeEvent = {
+                  scope,
+                  method,
+                  path: reqCleanPath,
+                  timestamp: new Date().toISOString(),
+                };
+                broadcastDataChange(event, auth?.userId);
+                if (scope !== "audit-logs") {
+                  broadcastDataChange({ ...event, scope: "audit-logs" }, auth?.userId);
+                }
+              }
+            } catch {
+              // never let broadcast errors break the response
+            }
+          }
+        };
+
+        const needsAsyncCommit = () =>
+          isPostgresConfigured() && hasPendingPostgresWrite();
+
+        const flushBeforeRespond = async (bodyForLog?: unknown): Promise<void> => {
+          if (flushState === "done" || flushState === "flushing") return;
+          flushState = "flushing";
+          try {
+            prepareMutationSideEffects(bodyForLog);
+            if (needsAsyncCommit()) {
+              await commitPostgresStoreNow();
+            }
+            flushState = "done";
+          } catch (err) {
+            flushState = "done";
+            throw err;
+          }
+        };
+
+        res.json = function (body: unknown) {
+          if (flushState === "done" || flushState === "flushing") {
+            return originalJson(body);
+          }
+          prepareMutationSideEffects(body);
+          if (!needsAsyncCommit()) {
+            flushState = "done";
+            const out = originalJson(body);
+            emitSseBroadcast();
+            return out;
+          }
+          flushState = "flushing";
+          void commitPostgresStoreNow()
+            .then(() => {
+              flushState = "done";
+              originalJson(body);
+              emitSseBroadcast();
+            })
+            .catch((err) => {
+              flushState = "done";
+              if (res.statusCode >= 500) {
+                originalJson(body);
+                return;
+              }
+              next(err);
+            });
+          return res;
+        } as typeof res.json;
+
+        res.send = function (body?: unknown) {
+          if (flushState === "done" || flushState === "flushing") {
+            return originalSend(body);
+          }
+          prepareMutationSideEffects(typeof body === "object" ? body : undefined);
+          if (!needsAsyncCommit()) {
+            flushState = "done";
+            const out = originalSend(body);
+            emitSseBroadcast();
+            return out;
+          }
+          flushState = "flushing";
+          void commitPostgresStoreNow()
+            .then(() => {
+              flushState = "done";
+              originalSend(body);
+              emitSseBroadcast();
+            })
+            .catch((err) => {
+              flushState = "done";
+              if (res.statusCode >= 500) {
+                originalSend(body);
+                return;
+              }
+              next(err);
+            });
+          return res;
+        } as typeof res.send;
+
+        res.end = function (...args: unknown[]) {
+          if (
+            flushState === "done" ||
+            flushState === "flushing" ||
+            cleanPath === "/events"
+          ) {
+            return (originalEnd as (...a: unknown[]) => Response)(...args);
+          }
+          prepareMutationSideEffects(undefined);
+          if (!needsAsyncCommit() || res.headersSent) {
+            flushState = "done";
+            const out = (originalEnd as (...a: unknown[]) => Response)(...args);
+            emitSseBroadcast();
+            return out;
+          }
+          void flushBeforeRespond(undefined)
+            .then(() => {
+              (originalEnd as (...a: unknown[]) => Response)(...args);
+              emitSseBroadcast();
+            })
+            .catch((err) => {
+              if (res.statusCode >= 500) {
+                (originalEnd as (...a: unknown[]) => Response)(...args);
+                return;
+              }
+              next(err);
+            });
+          return res;
+        } as typeof res.end;
+
+        next();
+      };
+
+      if (isPostgresConfigured() && !skipPgSync) {
+        void syncStoreFromPostgresIfStale()
+          .then(() => proceedWithHooks())
+          .catch((err) => next(err));
+        return;
+      }
+      proceedWithHooks();
+    });
+  });
 
   // Isolated Developer & SaaS Control Portal API (/api/dev/*) — always accessible even if agency is locked
   router.use("/dev", createDevConsoleRouter());
@@ -338,45 +537,7 @@ export function createApiRouter(): express.Router {
     heartbeatAllClients();
   }, 25_000);
 
-  // -------------------------------------------------------------------------
-  // Auto-Broadcast Middleware — intercepts every successful mutation response
-  // and pushes a data-change event to all other SSE clients in the same office
-  // -------------------------------------------------------------------------
-  router.use((req, res, next) => {
-    if (["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase())) {
-      next();
-      return;
-    }
-    const originalJson = res.json.bind(res);
-    res.json = function (body: unknown) {
-      const result = originalJson(body);
-      // Only broadcast on success (2xx)
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        try {
-          const cleanPath = req.path.split("?")[0];
-          if (!cleanPath.startsWith("/auth/") && !cleanPath.startsWith("/telemetry/")) {
-            autoLogSuccessfulMutation(req, res, body);
-            const auth = (req as unknown as { auth?: { userId: string } }).auth;
-            const scope = cleanPath.split("/").filter(Boolean)[0] || "unknown";
-            const event: DataChangeEvent = {
-              scope,
-              method: req.method.toUpperCase(),
-              path: cleanPath,
-              timestamp: new Date().toISOString(),
-            };
-            broadcastDataChange(event, auth?.userId);
-            if (scope !== "audit-logs") {
-              broadcastDataChange({ ...event, scope: "audit-logs" }, auth?.userId);
-            }
-          }
-        } catch {
-          // never let broadcast errors break the response
-        }
-      }
-      return result;
-    } as typeof res.json;
-    next();
-  });
+  // Mutation activity logging, PostgreSQL commit & SSE broadcast are handled by the top-level request-context middleware.
 
   registerDashboardRoutes(router);
   registerOfficeRoutes(router);

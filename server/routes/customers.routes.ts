@@ -116,6 +116,7 @@ import {
   withOrderedLocks,
 } from "../engine.ts";
 import {
+  allocateNextCodeNumber,
   appendAuditLog,
   createDefaultNotificationSettings,
   findSessionByTokenHash,
@@ -695,7 +696,7 @@ export function registerCustomerRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/customers", requireAuth, (req, res, next) => {
+  router.post("/customers", requireAuth, async (req, res, next) => {
     try {
       assertPerm(req.auth!, ["customers:manage"]);
       const schema = z.object({
@@ -733,11 +734,11 @@ export function registerCustomerRoutes(router: express.Router): void {
         if (dup) throw new ValidationError(`توجد منشأة مسجلة مسبقاً بنفس السجل التجاري (${dup.companyName} — ${dup.code})`);
       }
 
-      store.codeCounters.customer += 1;
+      const customerSeq = await allocateNextCodeNumber("customer");
       const e164 = normalizeToE164(d.phone) || d.phone;
       const customer = {
         id: crypto.randomUUID(),
-        code: `CUS-2026-${String(store.codeCounters.customer).padStart(3, "0")}`,
+        code: `CUS-2026-${String(customerSeq).padStart(3, "0")}`,
         customerType: d.customerType,
         fullName: d.fullName,
         companyName: d.customerType === "COMPANY" ? d.companyName || null : null,
@@ -866,7 +867,7 @@ export function registerCustomerRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/customers/:id/nominate-whatsapp", requireAuth, (req, res, next) => {
+  router.post("/customers/:id/nominate-whatsapp", requireAuth, async (req, res, next) => {
     try {
       assertPerm(req.auth!, ["customers:manage", "requests:manage"]);
       const schema = z.object({
@@ -927,12 +928,12 @@ export function registerCustomerRoutes(router: express.Router): void {
 
       if (!offer && lineItem.quantities.ruq > 0) {
         const match = evaluateCandidateMatch(sanitizeCandidate(cand), lineItem);
-        store.codeCounters.offer += 1;
+        const offerSeq = await allocateNextCodeNumber("offer");
         const validityDays = Math.max(1, Number(store.office.settings.offerValidityDays || 5));
         const expiresAt = new Date(Date.now() + validityDays * 86_400_000).toISOString();
         offer = {
           id: crypto.randomUUID(),
-          code: `OFF-2026-${store.codeCounters.offer}`,
+          code: `OFF-2026-${offerSeq}`,
           requestId: request.id,
           lineItemId: lineItem.id,
           customerId: customer.id,

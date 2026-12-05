@@ -12,7 +12,7 @@ import {
   resolveSafeMimeType,
 } from "../security.ts";
 import { computeAgeFromDob } from "../engine.ts";
-import { appendAuditLog, getStore, saveStore } from "../store.ts";
+import { allocateNextCodeNumber, appendAuditLog, getStore, saveStore } from "../store.ts";
 import { getClientIp } from "../middleware/auth.ts";
 import { classifyCandidateDocument } from "../../src/lib/documentClassifier.ts";
 import { notifyNewCandidateAdded } from "../helpers/domainHelpers.ts";
@@ -75,7 +75,7 @@ export function registerPublicRoutes(router: express.Router): void {
   });
 
   // Public QR Intake Submission -> Strictly lands in INCOMING_QR (طلبات الوارد)
-  router.post("/public/intake/:token/submit", (req, res, next) => {
+  router.post("/public/intake/:token/submit", async (req, res, next) => {
     try {
       const ip = getClientIp(req);
       const limit = intakeSubmitLimiter.check(ip, "qr-intake");
@@ -126,9 +126,9 @@ export function registerPublicRoutes(router: express.Router): void {
         `${new Date().getFullYear() - (d.age || 25)}-01-01`;
       const age = computeAgeFromDob(dateOfBirth);
 
-      store.codeCounters.candidate += 1;
+      const candSeq = await allocateNextCodeNumber("candidate");
       const candId = crypto.randomUUID();
-      const candCode = `CND-${new Date().getFullYear()}-${store.codeCounters.candidate}`;
+      const candCode = `CND-${new Date().getFullYear()}-${candSeq}`;
       const trackingToken = `TRK-${candCode}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
 
       const documentIds: string[] = [];

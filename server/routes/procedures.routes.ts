@@ -118,6 +118,7 @@ import {
   withOrderedLocks,
 } from "../engine.ts";
 import {
+  allocateNextCodeNumber,
   appendAuditLog,
   createDefaultNotificationSettings,
   findSessionByTokenHash,
@@ -770,14 +771,14 @@ export function registerProcedureRoutes(router: express.Router): void {
             const medRef = `MED-FAIL-${proc.code}`;
             const alreadyRecorded = store.expenses.some((e) => e.referenceNo === medRef);
             if (!alreadyRecorded) {
-              store.codeCounters.expense += 1;
-              store.codeCounters.voucher += 1;
+              const expSeq = await allocateNextCodeNumber("expense");
+              const vchSeq = await allocateNextCodeNumber("voucher");
               const expId = crypto.randomUUID();
               const vchId = crypto.randomUUID();
               const desc = `خصم تكلفة فحص طبي غير لائق للملف ${proc.code} (${cand?.fullName || ""}) — ${parsed.data.note}`;
               store.vouchers.unshift({
                 id: vchId,
-                code: `PAY-2026-${store.codeCounters.voucher}`,
+                code: `PAY-2026-${vchSeq}`,
                 type: "PAYMENT" as const,
                 status: "APPROVED" as const,
                 amountSar: parsed.data.medicalFeeSar,
@@ -791,7 +792,7 @@ export function registerProcedureRoutes(router: express.Router): void {
               });
               store.expenses.unshift({
                 id: expId,
-                code: `EXP-2026-${store.codeCounters.expense}`,
+                code: `EXP-2026-${expSeq}`,
                 requestId: proc.requestId,
                 category: "رسوم فحص طبي",
                 description: desc,

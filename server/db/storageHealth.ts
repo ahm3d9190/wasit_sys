@@ -2,6 +2,7 @@ import { getStore, hydrateStoreState, getWalSizeBytesForHealth } from "../store.
 import { getMigrationStatus, LATEST_MIGRATION_VERSION, runMigrations } from "./migrations.ts";
 import {
   COLLECTION_TABLE_MAP,
+  flushPostgresSave,
   getPostgresCollectionCounts,
   loadDatabaseStateFromPostgres,
   saveDatabaseStateToPostgres,
@@ -71,6 +72,7 @@ export async function initializeStorageBackend(): Promise<StorageBackendInitResu
     hydrateStoreState(existingState);
   } else {
     const seeded = getStore();
+    await flushPostgresSave();
     await saveDatabaseStateToPostgres(seeded);
   }
 

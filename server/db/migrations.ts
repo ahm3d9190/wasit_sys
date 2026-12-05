@@ -136,6 +136,23 @@ const MIGRATIONS: MigrationDefinition[] = [
       ),
     ],
   },
+  {
+    version: 2,
+    name: "002_wasit_sequences_and_revision",
+    upSql: [
+      `CREATE TABLE IF NOT EXISTS wasit_code_sequences (
+        name TEXT PRIMARY KEY,
+        last_val BIGINT NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `INSERT INTO wasit_kv_state (key, value, updated_at)
+       VALUES ('__pg_revision', '1'::jsonb, NOW())
+       ON CONFLICT (key) DO NOTHING`,
+      `CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions ((data->>'userId'))`,
+      `CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions ((data->>'tokenHash'))`,
+      `CREATE INDEX IF NOT EXISTS idx_recycle_bin_entity_type ON recycle_bin ((data->>'entityType'))`,
+    ],
+  },
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

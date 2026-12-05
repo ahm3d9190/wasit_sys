@@ -116,6 +116,7 @@ import {
   withOrderedLocks,
 } from "../engine.ts";
 import {
+  allocateNextCodeNumber,
   appendAuditLog,
   createDefaultNotificationSettings,
   findSessionByTokenHash,
@@ -290,7 +291,7 @@ export function registerSupportRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/support/tickets", requireAuth, (req, res, next) => {
+  router.post("/support/tickets", requireAuth, async (req, res, next) => {
     try {
       assertPerm(req.auth!, ["support:create", "support:tickets:create", "office:manage"]);
       const schema = z.object({
@@ -349,10 +350,10 @@ export function registerSupportRoutes(router: express.Router): void {
         attachmentIds.push(meta.id);
       }
 
-      store.codeCounters.ticket += 1;
+      const ticketSeq = await allocateNextCodeNumber("ticket");
       const ticket: SupportTicket = {
         id: ticketId,
-        code: `SUP-2026-${String(store.codeCounters.ticket).padStart(3, "0")}`,
+        code: `SUP-2026-${String(ticketSeq).padStart(3, "0")}`,
         title: parsed.data.title,
         category: parsed.data.category,
         priority: parsed.data.priority,

@@ -121,6 +121,7 @@ import {
   withOrderedLocks,
 } from "../engine.ts";
 import {
+  allocateNextCodeNumber,
   appendAuditLog,
   createDefaultNotificationSettings,
   findSessionByTokenHash,
@@ -582,7 +583,7 @@ export function registerCandidateRoutes(router: express.Router): void {
         );
       }
 
-      store.codeCounters.candidate += 1;
+      const candSeq = await allocateNextCodeNumber("candidate");
       const now = new Date().toISOString();
       const candId = crypto.randomUUID();
       const docId = crypto.randomUUID();
@@ -630,7 +631,7 @@ export function registerCandidateRoutes(router: express.Router): void {
           fileName: cleanFileName,
         });
 
-      const candCode = `CND-${new Date().getFullYear()}-${store.codeCounters.candidate}`;
+      const candCode = `CND-${new Date().getFullYear()}-${candSeq}`;
       const isDelegate = req.auth!.roles.includes("Representative") || Boolean(req.auth!.user.delegateCountry);
       const requestedSource =
         req.body?.intakeSource === "BULK_FOLDER"
@@ -724,7 +725,7 @@ export function registerCandidateRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/candidates", requireAuth, (req, res, next) => {
+  router.post("/candidates", requireAuth, async (req, res, next) => {
     try {
       const schema = z.object({
         fullName: z.string().trim().min(3),
@@ -788,7 +789,7 @@ export function registerCandidateRoutes(router: express.Router): void {
         );
       }
 
-      store.codeCounters.candidate += 1;
+      const candSeqManual = await allocateNextCodeNumber("candidate");
       const now = new Date().toISOString();
       const candId = crypto.randomUUID();
       const documentIds: string[] = [];
@@ -848,7 +849,7 @@ export function registerCandidateRoutes(router: express.Router): void {
           fileName: uploadedDoc?.fileName || null,
         });
 
-      const candCodeManual = `CND-${new Date().getFullYear()}-${store.codeCounters.candidate}`;
+      const candCodeManual = `CND-${new Date().getFullYear()}-${candSeqManual}`;
       const isDelegateManual = req.auth!.roles.includes("Representative") || Boolean(req.auth!.user.delegateCountry);
       const cand = {
         id: candId,
@@ -1268,11 +1269,11 @@ export function registerCandidateRoutes(router: express.Router): void {
           }
 
           const evalRes = evaluateCandidateMatch(sanitizeCandidate(cand), lineItem);
-          store.codeCounters.offer += 1;
+          const offerSeq = await allocateNextCodeNumber("offer");
           const now = new Date().toISOString();
           const newOffer = {
             id: crypto.randomUUID(),
-            code: `OFF-2026-${store.codeCounters.offer}`,
+            code: `OFF-2026-${offerSeq}`,
             requestId: reqObj.id,
             lineItemId: lineItem.id,
             customerId: reqObj.customerId,

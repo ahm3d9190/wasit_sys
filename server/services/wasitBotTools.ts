@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { getStore, saveStore, appendAuditLog } from "../store.ts";
+import { allocateNextCodeNumber, getStore, saveStore, appendAuditLog } from "../store.ts";
 import { isProfessionMatch } from "../../src/shared/referenceCatalog.ts";
 import { calculateFinanceTaxSummary } from "../../src/shared/taxCalculator.ts";
 import { normalizeArabicNlu } from "../../src/shared/arabicNluDictionary.ts";
@@ -703,7 +703,7 @@ export async function dispatchWasitBotTool(
       if (!fullName || !phone) {
         return { ok: false, errorCode: "INVALID_ARGS", errorAr: "اسم العميل ورقم الجوال مطلوبان للإضافة." };
       }
-      const seq = (store.customers?.length || 0) + 1;
+      const seq = await allocateNextCodeNumber("customer");
       const code = `CUS-${new Date().getFullYear()}-${String(seq).padStart(4, "0")}`;
       const newCust = {
         id: `cust-${crypto.randomUUID().slice(0, 10)}`,
@@ -862,7 +862,7 @@ export async function dispatchWasitBotTool(
       if (ctx.actor.isDeveloperGodMode !== true && !matchesActorCountryScope(nationality, ctx.actor)) {
         return { ok: false, errorCode: "COUNTRY_SCOPE_DENIED", errorAr: "لا يمكنك إضافة مرشح خارج نطاق الدولة المصرح لك." };
       }
-      const seq = (store.candidates?.length || 0) + 1;
+      const seq = await allocateNextCodeNumber("candidate");
       const code = `CND-${new Date().getFullYear()}-${String(seq).padStart(4, "0")}`;
       const cand = {
         id: `cand-${crypto.randomUUID().slice(0, 10)}`,
@@ -988,7 +988,7 @@ export async function dispatchWasitBotTool(
       );
       const profession = String(args.profession || "عاملة منزلية").trim();
       const qty = Math.max(1, Number(args.quantity) || 1);
-      const seq = (store.requests?.length || 0) + 1;
+      const seq = await allocateNextCodeNumber("request");
       const code = `REQ-${new Date().getFullYear()}-${String(seq).padStart(4, "0")}`;
       const reqObj = {
         id: `req-${crypto.randomUUID().slice(0, 10)}`,
@@ -1186,9 +1186,10 @@ export async function dispatchWasitBotTool(
       return { ok: true, action: "READ", count: list.length, procedures: list.slice(0, 20) };
     }
     if (action === "CREATE") {
+      const procSeq = await allocateNextCodeNumber("procedure");
       const proc = {
         id: `proc-${crypto.randomUUID().slice(0, 10)}`,
-        code: `PRC-${new Date().getFullYear()}-${String(store.procedures.length + 1).padStart(4, "0")}`,
+        code: `PRC-${new Date().getFullYear()}-${String(procSeq).padStart(4, "0")}`,
         requestId: String(args.requestId || ""),
         candidateId: String(args.candidateId || ""),
         candidateName: String(args.candidateName || "مرشح"),
@@ -1287,7 +1288,9 @@ export async function dispatchWasitBotTool(
       const amount = Number(args.amount || 0);
       if (amount <= 0) return { ok: false, errorCode: "INVALID_ARGS", errorAr: "المبلغ يجب أن يكون أكبر من صفر." };
       const id = `${recordType.toLowerCase().slice(0, 3)}-${crypto.randomUUID().slice(0, 10)}`;
-      const code = `${recordType.slice(0, 3)}-${new Date().getFullYear()}-${String(list.length + 1).padStart(4, "0")}`;
+      const counterKey = recordType === "PAYMENT" ? "payment" : recordType === "EXPENSE" ? "expense" : "invoice";
+      const finSeq = await allocateNextCodeNumber(counterKey);
+      const code = `${recordType.slice(0, 3)}-${new Date().getFullYear()}-${String(finSeq).padStart(4, "0")}`;
       const rec: Record<string, unknown> = {
         id,
         code,

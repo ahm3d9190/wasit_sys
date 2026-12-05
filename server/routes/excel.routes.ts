@@ -1,7 +1,7 @@
 import express from "express";
 import crypto from "crypto";
 import { z } from "zod";
-import { getStore, saveStore, type InternalCandidate } from "../store.ts";
+import { allocateNextCodeNumber, getStore, saveStore, type InternalCandidate } from "../store.ts";
 import { encryptSensitiveField, decryptSensitiveField, ValidationError } from "../security.ts";
 import { assertPerm, requireAuth } from "../middleware/auth.ts";
 import { recordEntityActivity } from "../helpers/domainHelpers.ts";
@@ -13,21 +13,9 @@ import type {
   RecruitmentRequest,
 } from "../../src/shared/types.ts";
 
-function nextCode(prefix: string, existingCodes: string[]): string {
-  let max = 0;
-  for (const c of existingCodes) {
-    const m = String(c || "").match(/\d+/g);
-    if (m) {
-      const n = Number(m[m.length - 1]);
-      if (Number.isFinite(n) && n > max) max = n;
-    }
-  }
-  return `${prefix}-${String(max + 1).padStart(4, "0")}`;
-}
-
 export function registerExcelRoutes(router: express.Router): void {
   // 1. Bulk Import Candidates
-  router.post("/excel/import/candidates", requireAuth, (req, res, next) => {
+  router.post("/excel/import/candidates", requireAuth, async (req, res, next) => {
     try {
       const auth = req.auth!;
       assertPerm(auth, ["candidates:manage"]);
@@ -77,10 +65,8 @@ export function registerExcelRoutes(router: express.Router): void {
           continue;
         }
 
-        const code = nextCode(
-          "CND",
-          [...store.candidates, ...created].map((c) => c.code)
-        );
+        const candSeq = await allocateNextCodeNumber("candidate");
+        const code = `CND-${new Date().getFullYear()}-${String(candSeq).padStart(3, "0")}`;
         const ageNum = Number(toLatinDigits(String(row.age ?? "26")));
         const expNum = Number(toLatinDigits(String(row.experienceYears ?? "2")));
         const salNum = Number(toLatinDigits(String(row.salarySar ?? "1200")));
@@ -142,7 +128,7 @@ export function registerExcelRoutes(router: express.Router): void {
   });
 
   // 2. Bulk Import Customers
-  router.post("/excel/import/customers", requireAuth, (req, res, next) => {
+  router.post("/excel/import/customers", requireAuth, async (req, res, next) => {
     try {
       const auth = req.auth!;
       assertPerm(auth, ["customers:manage"]);
@@ -184,10 +170,8 @@ export function registerExcelRoutes(router: express.Router): void {
           continue;
         }
 
-        const code = nextCode(
-          "CUS",
-          [...store.customers, ...created].map((c) => c.code)
-        );
+        const custSeq = await allocateNextCodeNumber("customer");
+        const code = `CUS-${new Date().getFullYear()}-${String(custSeq).padStart(3, "0")}`;
 
         const customer: CustomerRecord = {
           id: crypto.randomUUID(),
@@ -243,7 +227,7 @@ export function registerExcelRoutes(router: express.Router): void {
   });
 
   // 3. Bulk Import Requests
-  router.post("/excel/import/requests", requireAuth, (req, res, next) => {
+  router.post("/excel/import/requests", requireAuth, async (req, res, next) => {
     try {
       const auth = req.auth!;
       assertPerm(auth, ["requests:manage"]);
@@ -281,7 +265,8 @@ export function registerExcelRoutes(router: express.Router): void {
             c.fullName.trim() === cleanName
         );
         if (!customer) {
-          const cusCode = nextCode("CUS", store.customers.map((c) => c.code));
+          const cusSeq = await allocateNextCodeNumber("customer");
+          const cusCode = `CUS-${new Date().getFullYear()}-${String(cusSeq).padStart(3, "0")}`;
           customer = {
             id: crypto.randomUUID(),
             code: cusCode,
@@ -302,10 +287,8 @@ export function registerExcelRoutes(router: express.Router): void {
           store.customers.unshift(customer);
         }
 
-        const reqCode = nextCode(
-          "REQ",
-          [...store.requests, ...created].map((r) => r.code)
-        );
+        const reqSeq = await allocateNextCodeNumber("request");
+        const reqCode = `REQ-${new Date().getFullYear()}-${String(reqSeq).padStart(3, "0")}`;
         const qty = Math.max(1, Number(toLatinDigits(String(row.quantity || 1))) || 1);
         const salary = Math.max(500, Number(toLatinDigits(String(row.salarySar || 1200))) || 1200);
         const reqId = crypto.randomUUID();
@@ -395,7 +378,7 @@ export function registerExcelRoutes(router: express.Router): void {
   });
 
   // 4. Bulk Import Expenses (Finance)
-  router.post("/excel/import/expenses", requireAuth, (req, res, next) => {
+  router.post("/excel/import/expenses", requireAuth, async (req, res, next) => {
     try {
       const auth = req.auth!;
       assertPerm(auth, ["finance:expense:record"]);
@@ -425,10 +408,8 @@ export function registerExcelRoutes(router: express.Router): void {
         const amt = Number(toLatinDigits(String(row.amountSar)));
         if (!Number.isFinite(amt) || amt <= 0) continue;
 
-        const code = nextCode(
-          "EXP",
-          [...store.expenses, ...created].map((e) => e.code)
-        );
+        const expSeq = await allocateNextCodeNumber("expense");
+        const code = `EXP-${new Date().getFullYear()}-${String(expSeq).padStart(3, "0")}`;
 
         const expense: ExpenseRecord = {
           id: crypto.randomUUID(),
