@@ -487,9 +487,8 @@ export function BatchCvUploadModal({
             ref={folderInputRef}
             type="file"
             multiple
-            // @ts-expect-error webkitdirectory is standard in modern Chromium/Firefox/Safari browsers
             webkitdirectory=""
-            directory=""
+            {...({ directory: "" } as Record<string, string>)}
             onChange={(e) => {
               const list = Array.from(e.target.files || []).map((f) => ({
                 file: f,

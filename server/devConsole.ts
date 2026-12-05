@@ -42,6 +42,7 @@ import {
   isProductionRuntime,
   parseCookies,
   SESSION_COOKIE_NAME,
+  signSessionToken,
   timingSafeStringEqual,
   validatePasswordStrength,
   verifyPasswordSync,
@@ -52,6 +53,7 @@ import {
   getDevVaultPassword,
   getStore,
   isOfficeInitialized,
+  persistSessionAsync,
   registerSessionInIndex,
   saveStore,
   setDevVaultPassword,
@@ -725,7 +727,7 @@ export function createDevConsoleRouter(): express.Router {
   // 4. CONSENT-BASED TEMPORARY SUPPORT ACCESS (6-DIGIT OTP EXCHANGE)
   // ------------------------------------------------------------------
 
-  router.post("/support-access/exchange", requireDevAuth, (req: DevAuthenticatedRequest, res) => {
+  router.post("/support-access/exchange", requireDevAuth, async (req: DevAuthenticatedRequest, res) => {
     const code = String(req.body?.code || "").replace(/\s+/g, "");
     if (!/^\d{6}$/.test(code)) {
       res.status(400).json({ message: "يرجى إدخال رمز الدعم المؤقت المكون من 6 أرقام." });
@@ -760,12 +762,26 @@ export function createDevConsoleRouter(): express.Router {
 
     otpRecord.usedAt = new Date(now).toISOString();
 
-    const rawAgencyToken = generateSecureToken();
+    const sessionId = crypto.randomUUID();
     const agencyCsrf = generateSecureToken();
     const supportExpiresAt = new Date(now + SUPPORT_ACCESS_TTL_MS).toISOString();
+    const expiresMs = now + SUPPORT_ACCESS_TTL_MS;
+    const rawAgencyToken = signSessionToken({
+      v: 1,
+      sid: sessionId,
+      uid: targetUser.id,
+      csrf: agencyCsrf,
+      iat: now,
+      exp: expiresMs,
+      abs: expiresMs,
+      sup: {
+        by: otpRecord.grantedByName,
+        exp: supportExpiresAt,
+      },
+    });
 
     const supportSession: InternalSession = {
-      id: crypto.randomUUID(),
+      id: sessionId,
       userId: targetUser.id,
       tokenHash: hashToken(rawAgencyToken),
       csrfToken: agencyCsrf,
@@ -797,21 +813,24 @@ export function createDevConsoleRouter(): express.Router {
         expiresAt: supportExpiresAt,
       },
     });
+    await persistSessionAsync(supportSession);
     saveStore();
 
     // Set agency session + CSRF cookies scoped strictly to 15 minutes
-    const https = isHttpsRequest(req);
-    const maxAgeSec = Math.floor(SUPPORT_ACCESS_TTL_MS / 1000);
-    const csrfCookieParts = [
-      `${CSRF_COOKIE_NAME}=${encodeURIComponent(agencyCsrf)}`,
-      "Path=/",
-      `Max-Age=${maxAgeSec}`,
-      https ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax",
-    ];
-    res.setHeader("Set-Cookie", [
-      buildCookieString(SESSION_COOKIE_NAME, rawAgencyToken, maxAgeSec, https),
-      csrfCookieParts.join("; "),
-    ]);
+    res.cookie(SESSION_COOKIE_NAME, rawAgencyToken, {
+      httpOnly: true,
+      secure: true,
+      sameSite: "lax",
+      path: "/",
+      maxAge: SUPPORT_ACCESS_TTL_MS,
+    });
+    res.cookie(CSRF_COOKIE_NAME, agencyCsrf, {
+      httpOnly: false,
+      secure: true,
+      sameSite: "lax",
+      path: "/",
+      maxAge: SUPPORT_ACCESS_TTL_MS,
+    });
 
     res.json({
       success: true,

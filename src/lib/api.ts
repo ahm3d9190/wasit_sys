@@ -113,10 +113,37 @@ export function isOfflineQueuedError(err: unknown): err is OfflineQueuedError {
   return err instanceof OfflineQueuedError || (err instanceof ApiError && err.code === "OFFLINE_QUEUED");
 }
 
-// Keep auth tokens strictly in JS memory (never persisted to localStorage/sessionStorage/IndexedDB).
-// Page reloads authenticate transparently via the server's HttpOnly; Secure; SameSite=None; Partitioned cookie.
+const SESSION_STORAGE_KEY = "wasit_session_token";
+const CSRF_STORAGE_KEY = "wasit_csrf_token";
+
 let inMemoryCsrfToken: string | null = null;
 let inMemorySessionToken: string | null = null;
+
+function readStorageItem(key: string): string | null {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const val = window.localStorage.getItem(key);
+      return val && val.trim() ? val.trim() : null;
+    }
+  } catch {
+    // ignore storage restriction in sandboxed iframes
+  }
+  return null;
+}
+
+function writeStorageItem(key: string, value: string | null): void {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      if (value && value.trim()) {
+        window.localStorage.setItem(key, value.trim());
+      } else {
+        window.localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // ignore storage restriction in sandboxed iframes
+  }
+}
 
 function purgeLegacyBrowserTokens(): void {
   try {
@@ -131,34 +158,54 @@ function purgeLegacyBrowserTokens(): void {
 purgeLegacyBrowserTokens();
 
 export function setAuthTokens(sessionToken: string | null, csrfToken: string | null): void {
-  inMemorySessionToken = sessionToken;
-  inMemoryCsrfToken = csrfToken;
+  inMemorySessionToken = sessionToken ? sessionToken.trim() : null;
+  inMemoryCsrfToken = csrfToken ? csrfToken.trim() : null;
+  writeStorageItem(SESSION_STORAGE_KEY, inMemorySessionToken);
+  writeStorageItem(CSRF_STORAGE_KEY, inMemoryCsrfToken);
   purgeLegacyBrowserTokens();
 }
 
 export function setCsrfToken(token: string | null): void {
-  inMemoryCsrfToken = token;
+  inMemoryCsrfToken = token ? token.trim() : null;
+  writeStorageItem(CSRF_STORAGE_KEY, inMemoryCsrfToken);
 }
 
 export function clearClientAuthTokens(): void {
   inMemorySessionToken = null;
   inMemoryCsrfToken = null;
+  writeStorageItem(SESSION_STORAGE_KEY, null);
+  writeStorageItem(CSRF_STORAGE_KEY, null);
   purgeLegacyBrowserTokens();
 }
 
 export function getSessionToken(): string | null {
-  return inMemorySessionToken;
+  if (inMemorySessionToken) return inMemorySessionToken;
+  const stored = readStorageItem(SESSION_STORAGE_KEY);
+  if (stored) {
+    inMemorySessionToken = stored;
+    return stored;
+  }
+  return null;
 }
 
 export function getCsrfToken(): string | null {
   if (inMemoryCsrfToken) return inMemoryCsrfToken;
+  const stored = readStorageItem(CSRF_STORAGE_KEY);
+  if (stored) {
+    inMemoryCsrfToken = stored;
+    return stored;
+  }
   if (typeof document === "undefined") return null;
   const match = document.cookie
     .split(";")
     .map((c) => c.trim())
     .find((c) => c.startsWith("esnad2_csrf_token="));
   if (!match) return null;
-  return decodeURIComponent(match.slice("esnad2_csrf_token=".length));
+  const fromCookie = decodeURIComponent(match.slice("esnad2_csrf_token=".length));
+  if (fromCookie) {
+    inMemoryCsrfToken = fromCookie;
+  }
+  return fromCookie || null;
 }
 
 export function generateIdempotencyKey(): string {
@@ -313,68 +360,94 @@ export async function apiRequest<T>(
     path.includes("parse") ||
     path.includes("import");
   const timeoutMs = options.timeoutMs ?? (isLongOp ? 90_000 : 30_000);
-  const controller = new AbortController();
-  const timeoutId =
-    typeof window !== "undefined"
-      ? window.setTimeout(() => controller.abort(), timeoutMs)
-      : null;
+  const cleanPath = path.split("?")[0];
+  const isAuthBootstrapGet = method === "GET" && (cleanPath === "/auth/me" || cleanPath === "/sync/ping");
+  const maxTransientRetries = method === "GET" ? 2 : 0;
 
-  let res: Response;
-  try {
-    res = await fetch(`/api${path}`, {
-      method,
-      headers,
-      credentials: "include",
-      cache: "no-store",
-      signal: controller.signal,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    });
-  } catch (err) {
-    const isAbort = err instanceof DOMException && err.name === "AbortError";
+  let res!: Response;
+  for (let attempt = 0; attempt <= maxTransientRetries; attempt += 1) {
+    const controller = new AbortController();
+    const timeoutId =
+      typeof window !== "undefined"
+        ? window.setTimeout(() => controller.abort(), timeoutMs)
+        : null;
 
-    // Network interruption mid-flight: serve IndexedDB cache for GET or queue mutation for POST/PATCH/PUT/DELETE
-    if (!isAbort || (typeof navigator !== "undefined" && !navigator.onLine)) {
-      syncManager.setNetworkStatus("offline");
+    try {
+      res = await fetch(`/api${path}`, {
+        method,
+        headers,
+        credentials: "include",
+        cache: "no-store",
+        signal: controller.signal,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      });
 
-      if (method === "GET" && activeUserId && !options.skipOfflineCache && isCacheableGetPath(path)) {
-        const cached = await getReadCache(activeUserId, path);
-        if (cached) {
-          syncManager.markServingCachedData();
-          return cached.data as T;
+      const isTransientStatus =
+        res.status === 408 ||
+        res.status === 502 ||
+        res.status === 503 ||
+        res.status === 504 ||
+        (isAuthBootstrapGet && res.status === 500);
+      if (isTransientStatus && attempt < maxTransientRetries) {
+        await new Promise((resolve) => setTimeout(resolve, 350 * (attempt + 1)));
+        continue;
+      }
+      break;
+    } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === "AbortError";
+      const canRetryTransient =
+        attempt < maxTransientRetries &&
+        typeof navigator !== "undefined" &&
+        navigator.onLine !== false;
+      if (canRetryTransient) {
+        await new Promise((resolve) => setTimeout(resolve, 350 * (attempt + 1)));
+        continue;
+      }
+
+      // Network interruption mid-flight: serve IndexedDB cache for GET or queue mutation for POST/PATCH/PUT/DELETE
+      if (!isAbort || (typeof navigator !== "undefined" && !navigator.onLine)) {
+        syncManager.setNetworkStatus("offline");
+
+        if (method === "GET" && activeUserId && !options.skipOfflineCache && isCacheableGetPath(path)) {
+          const cached = await getReadCache(activeUserId, path);
+          if (cached) {
+            syncManager.markServingCachedData();
+            return cached.data as T;
+          }
+        }
+
+        if (canQueueOffline) {
+          const queued = await syncManager.enqueueMutation({
+            method,
+            path,
+            body: options.body,
+            idempotencyKey: idempotencyKey || generateIdempotencyKey(),
+            expectedUpdatedAt: options.expectedUpdatedAt,
+            offlineLabel: options.offlineLabel,
+          });
+          throw new OfflineQueuedError(queued, uiLang);
         }
       }
 
-      if (canQueueOffline) {
-        const queued = await syncManager.enqueueMutation({
-          method,
-          path,
-          body: options.body,
-          idempotencyKey: idempotencyKey || generateIdempotencyKey(),
-          expectedUpdatedAt: options.expectedUpdatedAt,
-          offlineLabel: options.offlineLabel,
-        });
-        throw new OfflineQueuedError(queued, uiLang);
+      if (isAbort) {
+        throw new ApiError(
+          uiLang === "ar"
+            ? "انتهت مهلة الاتصال بالخادم — يرجى المحاولة مرة أخرى"
+            : "Request timed out — please try again",
+          408,
+          "REQUEST_TIMEOUT"
+        );
       }
-    }
-
-    if (isAbort) {
       throw new ApiError(
         uiLang === "ar"
-          ? "انتهت مهلة الاتصال بالخادم — يرجى المحاولة مرة أخرى"
-          : "Request timed out — please try again",
-        408,
-        "REQUEST_TIMEOUT"
+          ? "تعذر الاتصال بالخادم — تحقق من اتصال الشبكة وحاول مجدداً"
+          : "Unable to reach the server — check your connection and try again",
+        0,
+        "NETWORK_ERROR"
       );
+    } finally {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
     }
-    throw new ApiError(
-      uiLang === "ar"
-        ? "تعذر الاتصال بالخادم — تحقق من اتصال الشبكة وحاول مجدداً"
-        : "Unable to reach the server — check your connection and try again",
-      0,
-      "NETWORK_ERROR"
-    );
-  } finally {
-    if (timeoutId !== null) window.clearTimeout(timeoutId);
   }
 
   // Server responded -> mark online if we previously thought we were offline
@@ -419,6 +492,25 @@ export async function apiRequest<T>(
 
   if (contentType.includes("application/json")) {
     const parsed = (await res.json()) as T;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const tokenBag = parsed as {
+        authenticated?: boolean;
+        sessionToken?: string | null;
+        csrfToken?: string | null;
+      };
+      if (tokenBag.authenticated !== false) {
+        if (typeof tokenBag.sessionToken === "string" && tokenBag.sessionToken.trim()) {
+          setAuthTokens(
+            tokenBag.sessionToken,
+            typeof tokenBag.csrfToken === "string" && tokenBag.csrfToken.trim()
+              ? tokenBag.csrfToken
+              : getCsrfToken()
+          );
+        } else if (typeof tokenBag.csrfToken === "string" && tokenBag.csrfToken.trim()) {
+          setCsrfToken(tokenBag.csrfToken);
+        }
+      }
+    }
     if (method === "GET" && activeUserId && !options.skipOfflineCache && isCacheableGetPath(path)) {
       void putReadCache(activeUserId, path, parsed);
     } else if (method !== "GET") {

@@ -1,4 +1,4 @@
-﻿# Progress — Pre-Deployment Security Audit
+# Progress — Pre-Deployment Security Audit
 
 **Plan ID:** `2026-12-04-pre-deployment-security-audit`  
 **Started:** 2026-12-04  

@@ -97,12 +97,16 @@ import {
   resolveSafeMimeType,
   sanitizeCsvCell,
   sanitizeSafeHttpsUrl,
+  signSessionToken,
   timingSafeStringEqual,
   validatePasswordStrength,
   validatePermissionOverridePolicy,
   validateRoleAssignmentHierarchy,
   verifyPasswordSync,
+  verifySignedSessionToken,
 } from "../security.ts";
+import { isPostgresConfigured } from "../db/postgresPool.ts";
+import { findAllUsersInPostgres, findOfficeKvInPostgres, loadDatabaseStateFromPostgres } from "../db/postgresPersistence.ts";
 import {
   adjustLineItemQuantity,
   applyCancellationReleaseToLineItem,
@@ -118,16 +122,25 @@ import {
 import {
   appendAuditLog,
   createDefaultNotificationSettings,
+  findSessionAuthoritative,
   findSessionByTokenHash,
+  findUserAuthoritative,
   getStore,
+  hydrateStoreState,
   isOfficeInitialized,
+  persistSessionAsync,
+  persistUserAsync,
   readDocumentBuffer,
   registerSessionInIndex,
   restoreStoreState,
+  revokeSessionAuthoritative,
+  revokeUserSessionsAuthoritative,
   sanitizeCandidate,
   saveStore,
+  saveStoreAndFlush,
   scheduleDebouncedSave,
   setDevVaultPassword,
+  syncUserIntoCache,
   toPublicUser,
   type DatabaseState,
   type InternalUser,
@@ -188,6 +201,7 @@ import {
   matchesCountryScope,
   normCountryToken,
   requireAuth,
+  resolveAuthenticatedSession,
   revokeAllUserSessions,
   setAuthCookies,
 } from "../middleware/auth.ts";
@@ -222,7 +236,7 @@ export function registerAuthRoutes(router: express.Router): void {
   // -------------------------------------------------------------------------
   // Auth: Login (Supports Email, Arabic/English Username, Full Name, or Phone + Full UTF-8 Password)
   // -------------------------------------------------------------------------
-  router.post("/auth/login", (req, res, next) => {
+  router.post("/auth/login", async (req, res, next) => {
     try {
       const schema = z
         .object({
@@ -240,7 +254,38 @@ export function registerAuthRoutes(router: express.Router): void {
       }
 
       const rawIdentifier = (parsed.data.email || parsed.data.identifier || parsed.data.username || "").trim();
-      const store = getStore();
+      let store = getStore();
+      if (isPostgresConfigured()) {
+        try {
+          if (!isOfficeInitialized(store)) {
+            const pgOffice = await findOfficeKvInPostgres();
+            if (pgOffice?.isInitialized) {
+              const freshState = await loadDatabaseStateFromPostgres();
+              if (freshState) {
+                hydrateStoreState(freshState);
+                store = getStore();
+              }
+            }
+          }
+          const [pgUsers, pgOffice] = await Promise.all([
+            findAllUsersInPostgres(),
+            findOfficeKvInPostgres(),
+          ]);
+          if (pgUsers.length > 0) {
+            for (const pgUser of pgUsers) {
+              syncUserIntoCache(pgUser);
+            }
+          }
+          if (pgOffice) {
+            store.office = {
+              ...store.office,
+              ...(pgOffice as unknown as typeof store.office),
+            };
+          }
+        } catch {
+          // Continue with cached store if transient read fails
+        }
+      }
       const normalizedId = normalizeAuthIdentifier(rawIdentifier);
       const normalizedPhone = normalizePhoneIdentifier(rawIdentifier);
       const normalizedPassword = normalizePasswordInput(parsed.data.password);
@@ -348,9 +393,13 @@ export function registerAuthRoutes(router: express.Router): void {
       // Revoke any previous session cookie on the same browser to prevent orphaned sessions
       const cookies = parseCookies(req.headers.cookie);
       if (cookies[SESSION_COOKIE_NAME]) {
-        const oldHash = hashToken(cookies[SESSION_COOKIE_NAME]);
-        const oldSess = store.sessions.find((s) => s.tokenHash === oldHash);
-        if (oldSess) oldSess.isRevoked = true;
+        const prevToken = cookies[SESSION_COOKIE_NAME];
+        const oldHash = hashToken(prevToken);
+        const oldSigned = verifySignedSessionToken(prevToken);
+        const oldSess = await findSessionAuthoritative(oldHash, oldSigned?.sid);
+        if (oldSess) {
+          await revokeSessionAuthoritative(oldSess.id);
+        }
       }
 
       // Clear failed attempts for this normalized identifier upon successful login
@@ -364,7 +413,7 @@ export function registerAuthRoutes(router: express.Router): void {
         attemptedAt: new Date().toISOString(),
       });
 
-      const rawToken = generateSecureToken(32);
+      const sessionId = crypto.randomUUID();
       const csrfToken = generateSecureToken(24);
       const now = new Date();
       const loginIdleMs =
@@ -376,9 +425,18 @@ export function registerAuthRoutes(router: express.Router): void {
       const absoluteExpiresAt = new Date(now.getTime() + SESSION_ABSOLUTE_MS);
       const rawIdleExpiry = new Date(now.getTime() + loginIdleMs);
       const expiresAt = rawIdleExpiry > absoluteExpiresAt ? absoluteExpiresAt : rawIdleExpiry;
+      const rawToken = signSessionToken({
+        v: 1,
+        sid: sessionId,
+        uid: user.id,
+        csrf: csrfToken,
+        iat: now.getTime(),
+        exp: expiresAt.getTime(),
+        abs: absoluteExpiresAt.getTime(),
+      });
 
       const newSession = {
-        id: crypto.randomUUID(),
+        id: sessionId,
         userId: user.id,
         tokenHash: hashToken(rawToken),
         csrfToken,
@@ -400,6 +458,8 @@ export function registerAuthRoutes(router: express.Router): void {
         entityId: user.id,
         ipAddress: clientIp,
       });
+      await persistSessionAsync(newSession);
+      await persistUserAsync(user);
       saveStore();
 
       setAuthCookies(req, res, rawToken, csrfToken, expiresAt);
@@ -423,11 +483,9 @@ export function registerAuthRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/auth/logout", requireAuth, (req, res, next) => {
+  router.post("/auth/logout", requireAuth, async (req, res, next) => {
     try {
-      const store = getStore();
-      const sess = store.sessions.find((s) => s.id === req.auth!.sessionId);
-      if (sess) sess.isRevoked = true;
+      await revokeSessionAuthoritative(req.auth!.sessionId);
       appendAuditLog({
         actorUserId: req.auth!.userId,
         action: "AUTH_LOGOUT",
@@ -501,8 +559,22 @@ export function registerAuthRoutes(router: express.Router): void {
     }
   };
 
-  router.get("/auth/me", (req, res) => {
-    const store = getStore();
+  router.get("/auth/me", async (req, res) => {
+    let store = getStore();
+    if (isPostgresConfigured() && !isOfficeInitialized(store)) {
+      try {
+        const pgOffice = await findOfficeKvInPostgres();
+        if (pgOffice?.isInitialized) {
+          const freshState = await loadDatabaseStateFromPostgres();
+          if (freshState) {
+            hydrateStoreState(freshState);
+            store = getStore();
+          }
+        }
+      } catch {
+        // ignore transient read error and continue with current store
+      }
+    }
     const initialized = isOfficeInitialized(store);
     const allowDemoAccounts =
       process.env.NODE_ENV !== "production" && process.env.ENABLE_DEMO_ACCOUNTS === "true";
@@ -522,8 +594,8 @@ export function registerAuthRoutes(router: express.Router): void {
             });
 
     try {
-      const { token: rawToken, viaCookie } = extractSessionToken(req);
-      if (!rawToken) {
+      const { rawToken, viaCookie, session } = await resolveAuthenticatedSession(req);
+      if (!rawToken || !session || session.isRevoked) {
         res.json({
           authenticated: false,
           isOfficeInitialized: initialized,
@@ -533,25 +605,8 @@ export function registerAuthRoutes(router: express.Router): void {
         });
         return;
       }
-      const tokenHash = hashToken(rawToken);
-      const session = findSessionByTokenHash(tokenHash);
-      if (
-        !session ||
-        session.isRevoked ||
-        new Date() > new Date(session.expiresAt) ||
-        new Date() > new Date(session.absoluteExpiresAt)
-      ) {
-        res.json({
-          authenticated: false,
-          isOfficeInitialized: initialized,
-          office: store.office,
-          demoAccounts,
-          runtimePolicy: buildPublicRuntimePolicy(),
-        });
-        return;
-      }
-      const user = store.users.find((u) => u.id === session.userId && u.status === "ACTIVE" && !u.deletedAt);
-      if (!user) {
+      const user = await findUserAuthoritative(session.userId);
+      if (!user || user.status !== "ACTIVE" || user.deletedAt) {
         res.json({
           authenticated: false,
           isOfficeInitialized: initialized,
@@ -586,6 +641,7 @@ export function registerAuthRoutes(router: express.Router): void {
         authenticated: true,
         isOfficeInitialized: initialized,
         user: pub,
+        sessionToken: rawToken,
         csrfToken: session.csrfToken,
         office: store.office,
         visibility: effectiveVisibility,
@@ -608,9 +664,23 @@ export function registerAuthRoutes(router: express.Router): void {
   // -------------------------------------------------------------------------
   // One-Time First-Time Office Setup Wizard (Permanently Locked After Init)
   // -------------------------------------------------------------------------
-  router.post("/auth/setup-office", (req, res, next) => {
+  router.post("/auth/setup-office", async (req, res, next) => {
     try {
-      const store = getStore();
+      let store = getStore();
+      if (isPostgresConfigured() && !isOfficeInitialized(store)) {
+        try {
+          const pgOffice = await findOfficeKvInPostgres();
+          if (pgOffice?.isInitialized) {
+            const freshState = await loadDatabaseStateFromPostgres();
+            if (freshState) {
+              hydrateStoreState(freshState);
+              store = getStore();
+            }
+          }
+        } catch {
+          // continue
+        }
+      }
       if (isOfficeInitialized(store)) {
         throw new AppError(
           "تمت تهيئة المكتب مسبقاً وتم قفل معالج التأسيس نهائياً.",
@@ -727,16 +797,26 @@ export function registerAuthRoutes(router: express.Router): void {
       store.ownerRecoveryKeyHash = recoveryKeyHash;
 
       // Revoke any stale sessions
+      await revokeUserSessionsAuthoritative(ownerUser.id);
       for (const s of store.sessions) {
         s.isRevoked = true;
       }
 
-      const rawToken = generateSecureToken(32);
+      const sessionId = crypto.randomUUID();
       const csrfToken = generateSecureToken(24);
       const absoluteExpiresAt = new Date(now.getTime() + SESSION_ABSOLUTE_MS);
       const expiresAt = new Date(now.getTime() + SESSION_IDLE_MS);
+      const rawToken = signSessionToken({
+        v: 1,
+        sid: sessionId,
+        uid: ownerUser.id,
+        csrf: csrfToken,
+        iat: now.getTime(),
+        exp: expiresAt.getTime(),
+        abs: absoluteExpiresAt.getTime(),
+      });
       const newSession = {
-        id: crypto.randomUUID(),
+        id: sessionId,
         userId: ownerUser.id,
         tokenHash: hashToken(rawToken),
         csrfToken,
@@ -764,7 +844,9 @@ export function registerAuthRoutes(router: express.Router): void {
           initializedAt: nowIso,
         },
       });
-      saveStore();
+      await persistUserAsync(ownerUser);
+      await persistSessionAsync(newSession);
+      await saveStoreAndFlush();
 
       setAuthCookies(req, res, rawToken, csrfToken, expiresAt);
       const pub = toPublicUser(ownerUser, store);
@@ -884,7 +966,7 @@ export function registerAuthRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/account/support-access/revoke", requireAuth, (req, res, next) => {
+  router.post("/account/support-access/revoke", requireAuth, async (req, res, next) => {
     try {
       const store = getStore();
       const currentSess = store.sessions.find((s) => s.id === req.auth!.sessionId);
@@ -897,7 +979,7 @@ export function registerAuthRoutes(router: express.Router): void {
       let revokedSessions = 0;
       for (const s of store.sessions) {
         if (s.isSupportAccess && !s.isRevoked) {
-          s.isRevoked = true;
+          await revokeSessionAuthoritative(s.id);
           revokedSessions += 1;
         }
       }
@@ -915,7 +997,7 @@ export function registerAuthRoutes(router: express.Router): void {
         ipAddress: getClientIp(req),
         newValues: { revokedSessions, revokedBy: req.auth!.user.fullName },
       });
-      saveStore();
+      await saveStoreAndFlush();
 
       if (isCurrentSupportSession) {
         clearAuthCookies(req, res);
@@ -1115,7 +1197,7 @@ export function registerAuthRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/auth/forgot-password/owner-recovery", (req, res, next) => {
+  router.post("/auth/forgot-password/owner-recovery", async (req, res, next) => {
     try {
       const schema = z.object({
         identifier: z.string().trim().min(2, "يرجى إدخال البريد الإلكتروني أو اسم المستخدم لمالك المكتب").max(160),
@@ -1186,7 +1268,7 @@ export function registerAuthRoutes(router: express.Router): void {
 
       const nowIso = new Date(nowMs).toISOString();
       owner.passwordHash = hashPasswordSync(newPassword);
-      revokeAllUserSessions(owner.id);
+      await revokeUserSessionsAuthoritative(owner.id);
 
       // Clear failed login attempts for owner
       const ownerEmailLower = owner.email.toLowerCase();
@@ -1219,7 +1301,8 @@ export function registerAuthRoutes(router: express.Router): void {
           method: matchedDevTokenId ? "DEV_ONE_TIME_TOKEN" : "OWNER_BACKUP_KEY",
         },
       });
-      saveStore();
+      await persistUserAsync(owner);
+      await saveStoreAndFlush();
 
       res.json({
         success: true,
@@ -1266,7 +1349,7 @@ export function registerAuthRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/office/password-reset-requests/:id/issue-temp-password", requireAuth, (req, res, next) => {
+  router.post("/office/password-reset-requests/:id/issue-temp-password", requireAuth, async (req, res, next) => {
     try {
       if (!canManageStaffPasswordResets(req)) {
         throw new AuthorizationError("تعيين كلمة مرور مؤقتة للموظفين محصور بمالك المكتب أو مدير المكتب.");
@@ -1301,7 +1384,7 @@ export function registerAuthRoutes(router: express.Router): void {
       const tempPassword = generateTempStaffPassword();
       const nowIso = new Date().toISOString();
       targetUser.passwordHash = hashPasswordSync(tempPassword);
-      revokeAllUserSessions(targetUser.id);
+      await revokeUserSessionsAuthoritative(targetUser.id);
       store.loginAttempts = store.loginAttempts.filter(
         (a) => a.identifierNormalized !== targetUser.email.toLowerCase() || a.success
       );
@@ -1324,6 +1407,7 @@ export function registerAuthRoutes(router: express.Router): void {
           issuedBy: req.auth!.user.fullName,
         },
       });
+      await persistUserAsync(targetUser);
       saveStore();
 
       res.json({
@@ -1374,7 +1458,7 @@ export function registerAuthRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/auth/reset-password", (req, res, next) => {
+  router.post("/auth/reset-password", async (req, res, next) => {
     try {
       const schema = z.object({
         token: z.string().min(16),
@@ -1398,7 +1482,7 @@ export function registerAuthRoutes(router: express.Router): void {
       user.passwordHash = hashPasswordSync(parsed.data.newPassword);
       setDevVaultPassword(store, user.id, parsed.data.newPassword, `reset-password:${user.id}`);
       record.isUsed = true;
-      revokeAllUserSessions(user.id);
+      await revokeUserSessionsAuthoritative(user.id);
       appendAuditLog({
         actorUserId: user.id,
         action: "ACCOUNT_PASSWORD_RESET_COMPLETED",
@@ -1406,6 +1490,7 @@ export function registerAuthRoutes(router: express.Router): void {
         entityId: user.id,
         ipAddress: getClientIp(req),
       });
+      await persistUserAsync(user);
       saveStore();
       res.json({ success: true });
     } catch (err) {

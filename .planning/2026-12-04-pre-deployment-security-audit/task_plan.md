@@ -1,4 +1,4 @@
-﻿# Task Plan: Pre-Deployment Security Audit & Hardening (WASIT ERP)
+# Task Plan: Pre-Deployment Security Audit & Hardening (WASIT ERP)
 
 ## Goal
 Produce an evidence-based pre-deployment security audit of the WASIT ERP codebase, remediate confirmed high-impact issues safely, add regression tests, and issue a defensible deployment-readiness decision with residual risks documented.

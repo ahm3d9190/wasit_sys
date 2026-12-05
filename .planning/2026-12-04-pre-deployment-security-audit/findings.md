@@ -1,4 +1,4 @@
-﻿# Findings (final status) — Pre-Deployment Security Audit
+# Findings (final status) — Pre-Deployment Security Audit
 
 Full evidence, CVSS estimates and remediation detail: `../../SECURITY_FINDINGS.md`.
 

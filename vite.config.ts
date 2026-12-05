@@ -44,6 +44,50 @@ export default defineConfig(() => {
     build: {
       sourcemap: false,
       minify: 'esbuild' as const,
+      chunkSizeWarningLimit: 1000,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 40,
+              },
+              {
+                name: 'vendor-pdfjs',
+                test: /node_modules[\\/](pdfjs-dist|unpdf)[\\/]/,
+                priority: 35,
+              },
+              {
+                name: 'vendor-jspdf',
+                test: /node_modules[\\/]jspdf[\\/]/,
+                priority: 35,
+              },
+              {
+                name: 'vendor-exceljs',
+                test: /node_modules[\\/]exceljs[\\/]/,
+                priority: 35,
+              },
+              {
+                name: 'vendor-xlsx',
+                test: /node_modules[\\/]xlsx[\\/]/,
+                priority: 35,
+              },
+              {
+                name: 'vendor-mammoth',
+                test: /node_modules[\\/](mammoth|jszip)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'vendor-ui',
+                test: /node_modules[\\/](lucide-react|motion|framer-motion|html-to-image|html2canvas|qrcode|dompurify)[\\/]/,
+                priority: 20,
+              },
+            ],
+          },
+        },
+      },
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

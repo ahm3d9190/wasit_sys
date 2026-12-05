@@ -1,4 +1,4 @@
-﻿# Source Code Extraction Index (source-map/)
+# Source Code Extraction Index (source-map/)
 
 - **Extraction Date:** 2026-12-02T16:20:00+03:00
 - **Total Extracted Files:** 56

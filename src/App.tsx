@@ -155,6 +155,7 @@ interface AuthMeResponse {
   authenticated: boolean;
   isOfficeInitialized?: boolean;
   user?: PublicUser;
+  sessionToken?: string;
   csrfToken?: string;
   office: OfficeProfile;
   visibility?: ModuleVisibilityMap;
@@ -620,7 +621,11 @@ function AppShell() {
       if (res.authenticated && res.user && res.visibility) {
         setUser(res.user);
         setVisibility(res.visibility);
-        setCsrfToken(res.csrfToken || null);
+        if (res.sessionToken) {
+          setAuthTokens(res.sessionToken, res.csrfToken || null);
+        } else {
+          setCsrfToken(res.csrfToken || null);
+        }
         setUnreadCount(res.unreadNotifications || 0);
         void putOfflineShellSnapshot({
           userId: res.user.id,
@@ -647,28 +652,32 @@ function AppShell() {
       }
     } catch (err) {
       if (reqSeq !== authRequestSeqRef.current) return;
-      const isNetworkFailure =
+      const isTransientFailure =
         (typeof navigator !== "undefined" && !navigator.onLine) ||
-        (err instanceof ApiError && (err.status === 0 || err.status === 408));
+        (err instanceof ApiError && (err.status === 0 || err.status === 408 || err.status >= 500));
 
-      if (isNetworkFailure) {
+      if (isTransientFailure) {
         const snap = await getOfflineShellSnapshot();
         if (reqSeq !== authRequestSeqRef.current) return;
         if (snap && snap.user && snap.visibility && snap.office) {
-          setUser(snap.user as PublicUser);
-          setOffice(snap.office as OfficeProfile);
-          setVisibility(snap.visibility as ModuleVisibilityMap);
-          setUnreadCount(snap.unreadNotifications || 0);
-          syncManager.setNetworkStatus("offline");
+          setUser((prev) => prev || (snap.user as PublicUser));
+          setOffice((prev) => prev || (snap.office as OfficeProfile));
+          setVisibility((prev) => prev || (snap.visibility as ModuleVisibilityMap));
+          setUnreadCount((prev) => prev || snap.unreadNotifications || 0);
+          if (typeof navigator !== "undefined" && !navigator.onLine) {
+            syncManager.setNetworkStatus("offline");
+          }
           void syncManager.setActiveUser(snap.userId);
-          return;
         }
+        // Preserve tokens and existing authenticated session across cold-start / transient retries
+        return;
       }
 
       if (options?.nonDestructive || Date.now() - lastAuthenticatedAtRef.current < 3500) {
         return;
       }
 
+      clearClientAuthTokens();
       setUser(null);
       setVisibility(null);
       void syncManager.setActiveUser(null);

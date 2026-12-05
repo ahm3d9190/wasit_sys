@@ -13,12 +13,21 @@ import {
   hashToken,
   parseCookies,
   timingSafeStringEqual,
+  verifySignedSessionToken,
 } from "../security.ts";
+import { isPostgresConfigured } from "../db/postgresPool.ts";
+import { revokeUserSessionsInPostgres } from "../db/postgresPersistence.ts";
 import {
+  findSessionAuthoritative,
   findSessionByTokenHash,
+  findUserAuthoritative,
   getStore,
+  persistSessionAsync,
+  revokeSessionAuthoritative,
   saveStore,
+  syncSessionIntoCache,
   toPublicUser,
+  type InternalSession,
   type InternalUser,
 } from "../store.ts";
 
@@ -188,25 +197,36 @@ export function extractSessionToken(req: Request): { token: string | null; viaCo
   return candidates[0];
 }
 
-export function setAuthCookies(req: Request, res: Response, rawToken: string, csrfToken: string, expiresAt: Date): void {
-  const isHttps = isHttpsRequest(req);
-  const sameSite = isHttps ? "None" : "Lax";
-  const secureFlag = isHttps ? "; Secure; Partitioned" : "";
-  const expiresStr = expiresAt.toUTCString();
-  res.setHeader("Set-Cookie", [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}; Path=/; HttpOnly; SameSite=${sameSite}${secureFlag}; Expires=${expiresStr}`,
-    `${CSRF_COOKIE_NAME}=${encodeURIComponent(csrfToken)}; Path=/; SameSite=${sameSite}${secureFlag}; Expires=${expiresStr}`,
-  ]);
+export function setAuthCookies(_req: Request, res: Response, rawToken: string, csrfToken: string, expiresAt: Date): void {
+  res.cookie(SESSION_COOKIE_NAME, rawToken, {
+    httpOnly: true,
+    secure: true,
+    sameSite: "lax",
+    path: "/",
+    expires: expiresAt,
+  });
+  res.cookie(CSRF_COOKIE_NAME, csrfToken, {
+    httpOnly: false,
+    secure: true,
+    sameSite: "lax",
+    path: "/",
+    expires: expiresAt,
+  });
 }
 
-export function clearAuthCookies(req: Request, res: Response): void {
-  const isHttps = isHttpsRequest(req);
-  const sameSite = isHttps ? "None" : "Lax";
-  const secureFlag = isHttps ? "; Secure; Partitioned" : "";
-  res.setHeader("Set-Cookie", [
-    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=${sameSite}${secureFlag}; Max-Age=0`,
-    `${CSRF_COOKIE_NAME}=; Path=/; SameSite=${sameSite}${secureFlag}; Max-Age=0`,
-  ]);
+export function clearAuthCookies(_req: Request, res: Response): void {
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    secure: true,
+    sameSite: "lax",
+    path: "/",
+  });
+  res.clearCookie(CSRF_COOKIE_NAME, {
+    httpOnly: false,
+    secure: true,
+    sameSite: "lax",
+    path: "/",
+  });
 }
 
 export function revokeAllUserSessions(userId: string, exceptSessionId?: string): number {
@@ -218,7 +238,94 @@ export function revokeAllUserSessions(userId: string, exceptSessionId?: string):
       count++;
     }
   }
+  if (isPostgresConfigured()) {
+    void revokeUserSessionsInPostgres(userId, exceptSessionId).catch((err) => {
+      console.error("[WASIT AUTH] Failed to revoke user sessions in PostgreSQL:", err instanceof Error ? err.message : err);
+    });
+  }
   return count;
+}
+
+export interface ResolvedSessionResult {
+  rawToken: string | null;
+  viaCookie: boolean;
+  session: InternalSession | null;
+  expiredOrRevoked: boolean;
+}
+
+export async function resolveAuthenticatedSession(req: Request): Promise<ResolvedSessionResult> {
+  const candidates = extractSessionCandidates(req);
+  if (candidates.length === 0) {
+    return { rawToken: null, viaCookie: false, session: null, expiredOrRevoked: false };
+  }
+
+  const now = new Date();
+  let sawExpiredOrRevoked = false;
+
+  for (const candidate of candidates) {
+    const tokenHash = hashToken(candidate.token);
+    const signed = verifySignedSessionToken(candidate.token);
+    const dbSession = await findSessionAuthoritative(tokenHash, signed?.sid);
+
+    if (dbSession) {
+      if (dbSession.isRevoked) {
+        sawExpiredOrRevoked = true;
+        continue;
+      }
+      if (now > new Date(dbSession.expiresAt) || now > new Date(dbSession.absoluteExpiresAt)) {
+        sawExpiredOrRevoked = true;
+        await revokeSessionAuthoritative(dbSession.id);
+        continue;
+      }
+      return {
+        rawToken: candidate.token,
+        viaCookie: candidate.viaCookie,
+        session: dbSession,
+        expiredOrRevoked: false,
+      };
+    }
+
+    // Stateless HMAC-SHA256 fallback when DB has no row (or before replication)
+    // Never reconstructs if DB explicitly returned a revoked record above.
+    if (signed) {
+      const reconstructed: InternalSession = {
+        id: signed.sid,
+        userId: signed.uid,
+        tokenHash,
+        csrfToken: signed.csrf,
+        ipAddress: getClientIp(req),
+        userAgent: (req.headers["user-agent"] || "unknown").slice(0, 255),
+        expiresAt: new Date(signed.exp).toISOString(),
+        absoluteExpiresAt: new Date(signed.abs).toISOString(),
+        isRevoked: false,
+        createdAt: new Date(signed.iat).toISOString(),
+        ...(signed.sup
+          ? {
+              isSupportAccess: true,
+              supportGrantedByName: signed.sup.by,
+              supportExpiresAt: signed.sup.exp,
+            }
+          : {}),
+      };
+      syncSessionIntoCache(reconstructed);
+      if (isPostgresConfigured()) {
+        void persistSessionAsync(reconstructed).catch(() => {});
+      }
+      return {
+        rawToken: candidate.token,
+        viaCookie: candidate.viaCookie,
+        session: reconstructed,
+        expiredOrRevoked: false,
+      };
+    }
+  }
+
+  return {
+    rawToken: candidates[0].token,
+    viaCookie: candidates[0].viaCookie,
+    session: null,
+    expiredOrRevoked: sawExpiredOrRevoked,
+  };
 }
 
 
@@ -239,29 +346,29 @@ export function assertPerm(auth: AuthContext, required: PermissionCode[]): void 
 // ---------------------------------------------------------------------------
 // Auth + Rolling Session Cookie Refresh + CSRF Double-Submit Middleware
 // ---------------------------------------------------------------------------
-export function requireAuth(req: Request, res: Response, next: NextFunction): void {
+export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const store = getStore();
     const cookies = parseCookies(req.headers.cookie);
-    const { token: rawToken, viaCookie } = extractSessionToken(req);
-    if (!rawToken) throw new AuthenticationError();
+    const { rawToken, viaCookie, session, expiredOrRevoked } = await resolveAuthenticatedSession(req);
+    if (!rawToken || !session || session.isRevoked) {
+      if (expiredOrRevoked) {
+        clearAuthCookies(req, res);
+        throw new AuthenticationError("انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً");
+      }
+      throw new AuthenticationError();
+    }
 
-    const tokenHash = hashToken(rawToken);
-    const session = findSessionByTokenHash(tokenHash);
-    if (!session || session.isRevoked) throw new AuthenticationError();
-
-    const user = store.users.find((u) => u.id === session.userId && !u.deletedAt);
-    if (!user || user.status !== "ACTIVE") {
-      session.isRevoked = true;
-      saveStore();
+    const user = await findUserAuthoritative(session.userId);
+    if (!user || user.deletedAt || user.status !== "ACTIVE") {
+      await revokeSessionAuthoritative(session.id);
       clearAuthCookies(req, res);
       throw new AuthenticationError("الحساب غير نشط أو تم تعليقه");
     }
 
     const now = new Date();
     if (now > new Date(session.absoluteExpiresAt) || now > new Date(session.expiresAt)) {
-      session.isRevoked = true;
-      saveStore();
+      await revokeSessionAuthoritative(session.id);
       clearAuthCookies(req, res);
       throw new AuthenticationError("انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً");
     }
@@ -317,7 +424,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
       const capped = newIdle > absDate ? absDate : newIdle;
       if (Math.abs(capped.getTime() - new Date(session.expiresAt).getTime()) > 60_000) {
         session.expiresAt = capped.toISOString();
-        saveStore();
+        await persistSessionAsync(session);
         setAuthCookies(req, res, rawToken, session.csrfToken, capped);
       } else if (shouldHealCookie) {
         setAuthCookies(req, res, rawToken, session.csrfToken, new Date(session.expiresAt));

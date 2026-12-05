@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from "pg";
-import type { DatabaseState } from "../store.ts";
+import type { DatabaseState, InternalSession, InternalUser } from "../store.ts";
 import type { PostgresCollectionTable } from "./migrations.ts";
 import { POSTGRES_COLLECTION_TABLES } from "./migrations.ts";
 import { getPostgresPool } from "./postgresPool.ts";
@@ -166,6 +166,33 @@ async function syncCollectionTable(
   table: PostgresCollectionTable,
   items: unknown[]
 ): Promise<void> {
+  if (table === "sessions") {
+    if (Array.isArray(items) && items.length > 0) {
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        const id = resolveRowId(item, i);
+        await client.query(
+          `INSERT INTO sessions (id, data, updated_at)
+           VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (id) DO UPDATE SET
+             data = CASE
+               WHEN COALESCE((sessions.data->>'isRevoked')::boolean, false)
+                 THEN jsonb_set(EXCLUDED.data, '{isRevoked}', 'true'::jsonb)
+               ELSE EXCLUDED.data
+             END,
+             updated_at = NOW()`,
+          [id, JSON.stringify(item)]
+        );
+      }
+    }
+    await client.query(
+      `DELETE FROM sessions
+       WHERE (data->>'absoluteExpiresAt') IS NOT NULL
+         AND (data->>'absoluteExpiresAt')::timestamptz < NOW() - INTERVAL '7 days'`
+    );
+    return;
+  }
+
   if (!Array.isArray(items) || items.length === 0) {
     await client.query(`DELETE FROM ${table}`);
     return;
@@ -307,4 +334,154 @@ export function enqueuePostgresSave(state: DatabaseState): void {
  */
 export async function flushPostgresSave(): Promise<void> {
   await saveQueue;
+}
+
+/**
+ * Persists a single session row directly to PostgreSQL (serverless-safe, atomic).
+ */
+export async function upsertSessionInPostgres(
+  session: InternalSession,
+  pool: Pool = getPostgresPool()
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO sessions (id, data, updated_at)
+     VALUES ($1, $2::jsonb, NOW())
+     ON CONFLICT (id) DO UPDATE SET
+       data = CASE
+         WHEN COALESCE((sessions.data->>'isRevoked')::boolean, false)
+           THEN jsonb_set(EXCLUDED.data, '{isRevoked}', 'true'::jsonb)
+         ELSE EXCLUDED.data
+       END,
+       updated_at = NOW()`,
+    [session.id, JSON.stringify(session)]
+  );
+}
+
+/**
+ * Looks up a session directly in PostgreSQL by session id or tokenHash.
+ */
+export async function findSessionInPostgres(
+  tokenHash: string,
+  sessionId?: string | null,
+  pool: Pool = getPostgresPool()
+): Promise<InternalSession | null> {
+  if (sessionId) {
+    const res = await pool.query<{ data: InternalSession }>(
+      `SELECT data FROM sessions WHERE id = $1 LIMIT 1`,
+      [sessionId]
+    );
+    if (res.rows[0]?.data) {
+      return res.rows[0].data;
+    }
+  }
+  const byHash = await pool.query<{ data: InternalSession }>(
+    `SELECT data FROM sessions WHERE data->>'tokenHash' = $1 ORDER BY updated_at DESC LIMIT 1`,
+    [tokenHash]
+  );
+  return byHash.rows[0]?.data || null;
+}
+
+/**
+ * Lists all active (non-revoked, non-expired) sessions for a user directly from PostgreSQL.
+ */
+export async function listUserActiveSessionsInPostgres(
+  userId: string,
+  pool: Pool = getPostgresPool()
+): Promise<InternalSession[]> {
+  const res = await pool.query<{ data: InternalSession }>(
+    `SELECT data FROM sessions
+     WHERE data->>'userId' = $1
+       AND COALESCE((data->>'isRevoked')::boolean, false) = false
+       AND (data->>'expiresAt')::timestamptz > NOW()
+     ORDER BY updated_at DESC`,
+    [userId]
+  );
+  return res.rows.map((r) => r.data);
+}
+
+/**
+ * Immediately marks a single session as revoked in PostgreSQL.
+ */
+export async function revokeSessionInPostgres(
+  sessionId: string,
+  pool: Pool = getPostgresPool()
+): Promise<void> {
+  await pool.query(
+    `UPDATE sessions
+     SET data = jsonb_set(data, '{isRevoked}', 'true'::jsonb), updated_at = NOW()
+     WHERE id = $1`,
+    [sessionId]
+  );
+}
+
+/**
+ * Immediately marks all active sessions for a user as revoked in PostgreSQL.
+ */
+export async function revokeUserSessionsInPostgres(
+  userId: string,
+  exceptSessionId?: string,
+  pool: Pool = getPostgresPool()
+): Promise<number> {
+  const res = await pool.query(
+    `UPDATE sessions
+     SET data = jsonb_set(data, '{isRevoked}', 'true'::jsonb), updated_at = NOW()
+     WHERE data->>'userId' = $1
+       AND ($2::text IS NULL OR id <> $2)
+       AND COALESCE((data->>'isRevoked')::boolean, false) = false`,
+    [userId, exceptSessionId ?? null]
+  );
+  return res.rowCount ?? 0;
+}
+
+/**
+ * Fetches a single user record directly from PostgreSQL.
+ */
+export async function findUserInPostgres(
+  userId: string,
+  pool: Pool = getPostgresPool()
+): Promise<InternalUser | null> {
+  const res = await pool.query<{ data: InternalUser }>(
+    `SELECT data FROM users WHERE id = $1 LIMIT 1`,
+    [userId]
+  );
+  return res.rows[0]?.data || null;
+}
+
+/**
+ * Persists a single user record directly to PostgreSQL.
+ */
+export async function upsertUserInPostgres(
+  user: InternalUser,
+  pool: Pool = getPostgresPool()
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO users (id, data, updated_at)
+     VALUES ($1, $2::jsonb, NOW())
+     ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+    [user.id, JSON.stringify(user)]
+  );
+}
+
+/**
+ * Fetches all user records directly from PostgreSQL (used on login across serverless instances).
+ */
+export async function findAllUsersInPostgres(
+  pool: Pool = getPostgresPool()
+): Promise<InternalUser[]> {
+  const res = await pool.query<{ data: InternalUser }>(
+    `SELECT data FROM users ORDER BY updated_at ASC`
+  );
+  return res.rows.map((r) => r.data);
+}
+
+/**
+ * Reads the office scalar state from wasit_kv_state directly.
+ */
+export async function findOfficeKvInPostgres(
+  pool: Pool = getPostgresPool()
+): Promise<Record<string, unknown> | null> {
+  const res = await pool.query<{ value: Record<string, unknown> }>(
+    `SELECT value FROM wasit_kv_state WHERE key = 'office' LIMIT 1`
+  );
+  return res.rows[0]?.value || null;
 }

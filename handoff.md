@@ -1,3 +1,20 @@
+# Session Handoff — Vercel Build Diagnostics Fix (TS2688 & Rolldown Code Splitting)
+- **Date:** 2026-12-04
+- **Status:** COMPLETED & VERIFIED (`npm run lint` exit 0, `npm run build` exit 0, zero chunk/dynamic-import warnings)
+- **Verification Gates:**
+  - `npm run lint` (`tsc --noEmit`): exit 0
+  - `npm run build` (`vite build`, 2091 modules): exit 0 (no `[INEFFECTIVE_DYNAMIC_IMPORT]`, no chunk size warnings)
+  - `graphify update .`: not run in container (`graphify` CLI not installed in container environment; run locally when updating graph)
+- **Key Deliverables:**
+  1. **TS2688 Fix (`tsconfig.json`, `src/vite-env.d.ts`):**
+     - Replaced `"types": ["vite/client"]` with `"types": ["node"]` in `tsconfig.json` and added standalone client-side Vite asset/query module (`*?url`, `*.css`, images/fonts) and `ImportMeta` declarations in `src/vite-env.d.ts`.
+  2. **`[INEFFECTIVE_DYNAMIC_IMPORT]` Fix (`src/shared/passwordStrength.ts`, `src/components/ForgotPasswordModal.tsx`, `src/components/FirstTimeOfficeSetupWizard.tsx`):**
+     - Extracted `evaluatePasswordStrength` and `PasswordStrengthResult` into `src/shared/passwordStrength.ts`, updated `ForgotPasswordModal.tsx` to import from `../shared/passwordStrength.ts`, and re-exported from `FirstTimeOfficeSetupWizard.tsx` so `FirstTimeOfficeSetupWizard` lazy-splits cleanly (`29.91 kB`).
+  3. **Rolldown Chunk Splitting (`vite.config.ts`):**
+     - Configured `build.chunkSizeWarningLimit: 1000` and `build.rolldownOptions.output.codeSplitting.groups` (`vendor-react`, `vendor-pdfjs`, `vendor-jspdf`, `vendor-exceljs`, `vendor-xlsx`, `vendor-mammoth`, `vendor-ui`).
+
+---
+
 # Session Handoff — WASIT ERP Manager Login Fix, Arabic/Symbols/Digits Auth, Dev Accounts Manager & Developer AI Assistant
 - **Date:** 2026-12-04
 - **Status:** COMPLETED & VERIFIED (`exit code 0` across all gates)

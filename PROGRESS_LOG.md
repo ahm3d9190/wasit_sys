@@ -7,36 +7,36 @@
 - **Missing-Number Handoff:** Updated `PendingWhatsAppCompose` in `src/lib/navFocus.ts` and wired unified manual-phone + `SmartCombobox` recipient picker + save-to-profile inside `WhatsAppOpsCenter.tsx`.
 - **Quality Gates:** `npm run lint` (exit 0), `npm run build` (exit 0), `graphify update .` (exit 0, 2304 nodes / 11471 edges).
 
-## [2026-11-30] Batch 2 — WhatsApp Operations Center COMPLETED ?
+## [2026-11-30] Batch 2 ï¿½ WhatsApp Operations Center COMPLETED ?
 
-**ÈæÇÈÇÊ ÇáÊÍŞŞ:**
+**ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½:**
 - 
 pm run lint ? exit 0
 - 
 pm run build ? exit 0 (10.16s, 2069 modules)
 - graphify update . ? 2348 nodes, 11651 edges
 
-**ÇáãáİÇÊ ÇáãäÔÃÉ:**
-- src/components/whatsapp/WhatsAppIncompleteRequestsTab.tsx — ÊÈæíÈ ÇáØáÈÇÊ ÛíÑ ÇáãßÊãáÉ
-- src/components/whatsapp/WhatsAppTasksTab.tsx — ÊÈæíÈ ÇáãåÇã ÇáßÇãáÉ (PENDING?COMPLETED)
-- src/components/whatsapp/WhatsAppTemplatesPanel.tsx — ÇáŞæÇáÈ ÇáĞßíÉ + ãäÊŞí PDF + ãÚÇíäÉ
-- src/components/whatsapp/WhatsAppTeamPerformancePanel.tsx — ÃÏÇÁ ÇáİÑíŞ (ááãÏíÑíä)
+**ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½:**
+- src/components/whatsapp/WhatsAppIncompleteRequestsTab.tsx ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+- src/components/whatsapp/WhatsAppTasksTab.tsx ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ (PENDING?COMPLETED)
+- src/components/whatsapp/WhatsAppTemplatesPanel.tsx ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ + ï¿½ï¿½ï¿½ï¿½ï¿½ PDF + ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+- src/components/whatsapp/WhatsAppTeamPerformancePanel.tsx ï¿½ ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ (ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½)
 
-**ÇáãáİÇÊ ÇáãÚÏøáÉ:**
-- src/components/whatsapp/WhatsAppOpsCenter.tsx — ÑÈØ ÇáÊÈæíÈÇÊ ÇáÍŞíŞíÉ + handleOpenChatByPhone
-- src/components/whatsapp/WhatsAppDebtorsTab.tsx — ÊÕÍíÍ filename
-- src/components/whatsapp/WhatsAppIncompleteRequestsTab.tsx — ÊÕÍíÍ OpenWhatsAppChatParams
-- server/routes/whatsappOps.routes.ts — ÊÕÍíÍ QuoteRecord.amountSar
+**ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½:**
+- src/components/whatsapp/WhatsAppOpsCenter.tsx ï¿½ ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ + handleOpenChatByPhone
+- src/components/whatsapp/WhatsAppDebtorsTab.tsx ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ filename
+- src/components/whatsapp/WhatsAppIncompleteRequestsTab.tsx ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ OpenWhatsAppChatParams
+- server/routes/whatsappOps.routes.ts ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ QuoteRecord.amountSar
 
-**ÇáÍæßãÉ ÇáãÍİæÙÉ:**
-- áÇ ÊÚÏíá Úáì Ãí ÑÕíÏ ãÇáí ãä ÔÇÔÉ æÇÊÓÇÈ
-- ÓÌáÇÊ ÇáãáÇÍÙÇÊ ÇáÏÇÎáíÉ ÎÇÕÉ æãÚÒæáÉ Úä ÇáÅÑÓÇá
-- ÌãíÚ ÇáÃÑŞÇã æÇáÊæÇÑíÎ ÈÇáÃÑŞÇã ÇááÇÊíäíÉ toLatinDigits()
-- RBAC/RLS ãÍßã İí ßá äŞØÉ äåÇíÉ
+**ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½:**
+- ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+- ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+- ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ toLatinDigits()
+- RBAC/RLS ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½
 
-## [2026-11-30] Batch 3 — WhatsApp Operations Center COMPLETED & VERIFIED ?
+## [2026-11-30] Batch 3 ï¿½ WhatsApp Operations Center COMPLETED & VERIFIED ?
 
-**ÈæÇÈÇÊ ÇáÊÍŞŞ ÇáäåÇÆíÉ:**
+**ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½:**
 - 
 pm run lint ? exit 0
 - 
@@ -47,17 +47,17 @@ px tsx scripts/verify-whatsapp-ops.ts ? exit 0 (7/7 PASS)
 px tsx scripts/verify-phase13.ts ? exit 0 (9/9 PASS)
 - graphify update . ? 2371 nodes, 11801 edges, 82 communities
 
-**ÇáãáİÇÊ ÇáãäÔÃÉ İí ÇáÏİÚÉ 3:**
-- src/components/whatsapp/WhatsAppBulkCampaignTab.tsx — ÊÈæíÈ ÇáÅÑÓÇá ÇáÌãÇÚí ÇáãäÖÈØ (Opt-Out ÅáÒÇãí + ÔÇÔÉ ÊÃßíÏ + ÓÌá ÍãáÇÊ)
-- src/components/whatsapp/WhatsAppAutomationPanel.tsx — æÇÌåÉ ãÍÑß ÇáÃÊãÊÉ ÇáãÈäí Úáì ÇáÃÍÏÇË (Watchdog + ãÚÇíäÉ ÊÌÑíÈíÉ + ÊÔÛíá İæÑí)
-- scripts/verify-whatsapp-ops.ts — ÍÒãÉ ÇÎÊÈÇÑÇÊ ÇáÊÍŞŞ ÇáÔÇãáÉ áãÑßÒ ÚãáíÇÊ æÇÊÓÇÈ (7 ÇÎÊÈÇÑÇÊ)
+**ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ 3:**
+- src/components/whatsapp/WhatsAppBulkCampaignTab.tsx ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ (Opt-Out ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ + ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ + ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½)
+- src/components/whatsapp/WhatsAppAutomationPanel.tsx ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ (Watchdog + ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ + ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½)
+- scripts/verify-whatsapp-ops.ts ï¿½ ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ (7 ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½)
 
-**ÇáãáİÇÊ ÇáãÚÏøáÉ İí ÇáÏİÚÉ 3:**
-- server/services/watchdogService.ts — ÅÖÇİÉ evaluateWhatsAppAutomationRules æÑÈØåÇ ÈãÌÏæá Watchdog
-- server/routes/whatsappOps.routes.ts — ÅÖÇİÉ ãÓÇÑÇÊ link-entity, ot-assist, utomation-rules*, utomation-audit, ulk-campaigns*
-- src/components/whatsapp/WhatsAppOpsCenter.tsx — ÇáÈÍË ÇáÔÇãá¡ ÇáÎØ ÇáÒãäí ÇáãæÍøÏ¡ ÇáÑÈØ/İß ÇáÑÈØ¡ ãÓÇÚÏ æÓíØ İí ÇáãäØŞÉ C¡ æÑÈØ ÊÈæíÈ ulk
-- src/views/FinanceView.tsx & src/components/procedures/ProcedureModals.tsx — ÅÛáÇŞ ãÓÇÑ ÇáÑŞã ÇáãİŞæÏ ÚÈÑ pendingWhatsAppCompose
-- src/components/whatsapp/WhatsAppTeamPerformancePanel.tsx & WhatsAppTemplatesPanel.tsx — ãæÇÁãÉ ÇÓÊÌÇÈÇÊ API
+**ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ 3:**
+- server/services/watchdogService.ts ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ evaluateWhatsAppAutomationRules ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ Watchdog
+- server/routes/whatsappOps.routes.ts ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ link-entity, ot-assist, utomation-rules*, utomation-audit, ulk-campaigns*
+- src/components/whatsapp/WhatsAppOpsCenter.tsx ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ï¡ ï¿½ï¿½ï¿½ï¿½ï¿½/ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½Ø¡ ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ Cï¿½ ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ ulk
+- src/views/FinanceView.tsx & src/components/procedures/ProcedureModals.tsx ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ pendingWhatsAppCompose
+- src/components/whatsapp/WhatsAppTeamPerformancePanel.tsx & WhatsAppTemplatesPanel.tsx ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ API
 
 ## [2026-11-30] Neon 4 â€” 4 Enterprise Messaging Upgrades COMPLETED & VERIFIED
 

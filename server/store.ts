@@ -78,7 +78,16 @@ import {
 import { normalizePasswordInput } from "../src/shared/inputSanitizers.ts";
 import { computeAgeFromDob } from "./engine.ts";
 import { isPostgresConfigured } from "./db/postgresPool.ts";
-import { enqueuePostgresSave } from "./db/postgresPersistence.ts";
+import {
+  enqueuePostgresSave,
+  findSessionInPostgres,
+  findUserInPostgres,
+  flushPostgresSave,
+  revokeSessionInPostgres,
+  revokeUserSessionsInPostgres,
+  upsertSessionInPostgres,
+  upsertUserInPostgres,
+} from "./db/postgresPersistence.ts";
 
 // Security: a production deployment must never seed the demo dataset (which
 // includes accounts with a publicly known password). Operators who explicitly
@@ -1872,6 +1881,31 @@ function rebuildSessionIndex(store: DatabaseState): void {
   }
 }
 
+export function syncSessionIntoCache(session: InternalSession): void {
+  const store = getStore();
+  const idx = store.sessions.findIndex((s) => s.id === session.id);
+  if (idx >= 0) {
+    store.sessions[idx] = session;
+  } else {
+    store.sessions.unshift(session);
+  }
+  if (session.isRevoked) {
+    sessionByTokenHashIndex.delete(session.tokenHash);
+  } else {
+    sessionByTokenHashIndex.set(session.tokenHash, session);
+  }
+}
+
+export function syncUserIntoCache(user: InternalUser): void {
+  const store = getStore();
+  const idx = store.users.findIndex((u) => u.id === user.id);
+  if (idx >= 0) {
+    store.users[idx] = user;
+  } else {
+    store.users.unshift(user);
+  }
+}
+
 export function registerSessionInIndex(session: InternalSession): void {
   if (!session.isRevoked) {
     sessionByTokenHashIndex.set(session.tokenHash, session);
@@ -1893,6 +1927,101 @@ export function findSessionByTokenHash(tokenHash: string): InternalSession | und
     sessionByTokenHashIndex.set(found.tokenHash, found);
   }
   return found;
+}
+
+export async function findSessionAuthoritative(
+  tokenHash: string,
+  sessionId?: string | null
+): Promise<InternalSession | undefined> {
+  if (isPostgresConfigured()) {
+    const pgSession = await findSessionInPostgres(tokenHash, sessionId);
+    if (pgSession) {
+      syncSessionIntoCache(pgSession);
+      return pgSession;
+    }
+    return undefined;
+  }
+  return findSessionByTokenHash(tokenHash);
+}
+
+export async function findUserAuthoritative(userId: string): Promise<InternalUser | undefined> {
+  if (isPostgresConfigured()) {
+    const pgUser = await findUserInPostgres(userId);
+    if (pgUser) {
+      syncUserIntoCache(pgUser);
+      return pgUser;
+    }
+  }
+  return getStore().users.find((u) => u.id === userId);
+}
+
+export async function persistSessionAsync(session: InternalSession): Promise<void> {
+  syncSessionIntoCache(session);
+  if (isPostgresConfigured()) {
+    await upsertSessionInPostgres(session);
+  } else {
+    saveStore();
+  }
+}
+
+export async function persistUserAsync(user: InternalUser): Promise<void> {
+  syncUserIntoCache(user);
+  if (isPostgresConfigured()) {
+    await upsertUserInPostgres(user);
+  } else {
+    saveStore();
+  }
+}
+
+export async function revokeSessionAuthoritative(sessionId: string): Promise<void> {
+  const store = getStore();
+  let sess = store.sessions.find((s) => s.id === sessionId);
+  if (!sess) {
+    for (const candidate of sessionByTokenHashIndex.values()) {
+      if (candidate.id === sessionId) {
+        sess = candidate;
+        store.sessions.unshift(candidate);
+        break;
+      }
+    }
+  }
+  if (sess) {
+    sess.isRevoked = true;
+    sessionByTokenHashIndex.delete(sess.tokenHash);
+  }
+  if (isPostgresConfigured()) {
+    await revokeSessionInPostgres(sessionId);
+  } else {
+    saveStore();
+  }
+}
+
+export async function revokeUserSessionsAuthoritative(
+  userId: string,
+  exceptSessionId?: string
+): Promise<number> {
+  const store = getStore();
+  let count = 0;
+  for (const s of store.sessions) {
+    if (s.userId === userId && !s.isRevoked && s.id !== exceptSessionId) {
+      s.isRevoked = true;
+      sessionByTokenHashIndex.delete(s.tokenHash);
+      count += 1;
+    }
+  }
+  if (isPostgresConfigured()) {
+    const pgCount = await revokeUserSessionsInPostgres(userId, exceptSessionId);
+    return Math.max(count, pgCount);
+  }
+  saveStore();
+  return count;
+}
+
+export async function saveStoreAndFlush(): Promise<void> {
+  saveStore();
+  if (isPostgresConfigured()) {
+    await flushPostgresSave();
+  }
 }
 
 export function pruneExpiredSessions(store: DatabaseState): number {

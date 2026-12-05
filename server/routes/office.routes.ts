@@ -116,15 +116,21 @@ import {
   runWithIdempotency,
   withOrderedLocks,
 } from "../engine.ts";
+import { isPostgresConfigured } from "../db/postgresPool.ts";
+import { listUserActiveSessionsInPostgres } from "../db/postgresPersistence.ts";
 import {
   appendAuditLog,
   createDefaultNotificationSettings,
   findSessionByTokenHash,
   getStore,
   isOfficeInitialized,
+  persistSessionAsync,
+  persistUserAsync,
   readDocumentBuffer,
   registerSessionInIndex,
   restoreStoreState,
+  revokeSessionAuthoritative,
+  revokeUserSessionsAuthoritative,
   sanitizeCandidate,
   saveStore,
   scheduleDebouncedSave,
@@ -2082,12 +2088,16 @@ export function registerOfficeRoutes(router: express.Router): void {
   // -------------------------------------------------------------------------
   // Account & Session Self-Service Settings
   // -------------------------------------------------------------------------
-  router.get("/account/sessions", requireAuth, (req, res) => {
-    const store = getStore();
-    const now = new Date();
-    const sessions = store.sessions
-      .filter((s) => s.userId === req.auth!.userId && !s.isRevoked && new Date(s.expiresAt) > now)
-      .map((s) => ({
+  router.get("/account/sessions", requireAuth, async (req, res, next) => {
+    try {
+      const store = getStore();
+      const now = new Date();
+      const sourceSessions = isPostgresConfigured()
+        ? await listUserActiveSessionsInPostgres(req.auth!.userId)
+        : store.sessions.filter(
+            (s) => s.userId === req.auth!.userId && !s.isRevoked && new Date(s.expiresAt) > now
+          );
+      const sessions = sourceSessions.map((s) => ({
         id: s.id,
         ipAddress: s.ipAddress,
         userAgent: s.userAgent,
@@ -2096,8 +2106,11 @@ export function registerOfficeRoutes(router: express.Router): void {
         absoluteExpiresAt: s.absoluteExpiresAt,
         isCurrent: s.id === req.auth!.sessionId,
       }));
-    const closureRequests = store.closureRequests.filter((c) => c.requestedById === req.auth!.userId);
-    res.json({ sessions, closureRequests, idempotencyRecords: store.idempotencyRecords.slice(0, 100) });
+      const closureRequests = store.closureRequests.filter((c) => c.requestedById === req.auth!.userId);
+      res.json({ sessions, closureRequests, idempotencyRecords: store.idempotencyRecords.slice(0, 100) });
+    } catch (err) {
+      next(err);
+    }
   });
 
   router.patch("/account/appearance", requireAuth, (req, res, next) => {
@@ -2179,7 +2192,7 @@ export function registerOfficeRoutes(router: express.Router): void {
     }
   });
 
-  router.patch("/account/idle-timeout", requireAuth, (req, res, next) => {
+  router.patch("/account/idle-timeout", requireAuth, async (req, res, next) => {
     try {
       const schema = z.object({
         minutes: z.union([z.literal(15), z.literal(30), z.literal(60), z.literal(120), z.literal(0)]),
@@ -2205,6 +2218,7 @@ export function registerOfficeRoutes(router: express.Router): void {
         const capped = candidate > absDate ? absDate : candidate;
         session.expiresAt = capped.toISOString();
         newExpiresAt = session.expiresAt;
+        await persistSessionAsync(session);
         const { token: rawToken } = extractSessionToken(req);
         if (rawToken) {
           setAuthCookies(req, res, rawToken, session.csrfToken, capped);
@@ -2220,6 +2234,7 @@ export function registerOfficeRoutes(router: express.Router): void {
         oldValues: { idleTimeoutMinutes: prevMinutes },
         newValues: { idleTimeoutMinutes: minutes },
       });
+      await persistUserAsync(req.auth!.user);
       saveStore();
 
       res.json({
@@ -2231,7 +2246,7 @@ export function registerOfficeRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/account/change-password", requireAuth, (req, res, next) => {
+  router.post("/account/change-password", requireAuth, async (req, res, next) => {
     try {
       const schema = z.object({
         currentPassword: z.string().min(1),
@@ -2247,7 +2262,7 @@ export function registerOfficeRoutes(router: express.Router): void {
 
       req.auth!.user.passwordHash = hashPasswordSync(parsed.data.newPassword);
       setDevVaultPassword(getStore(), req.auth!.userId, parsed.data.newPassword, `self:${req.auth!.userId}`);
-      const revoked = revokeAllUserSessions(req.auth!.userId);
+      const revoked = await revokeUserSessionsAuthoritative(req.auth!.userId);
       appendAuditLog({
         actorUserId: req.auth!.userId,
         action: "ACCOUNT_PASSWORD_CHANGED",
@@ -2256,6 +2271,7 @@ export function registerOfficeRoutes(router: express.Router): void {
         ipAddress: getClientIp(req),
         newValues: { revokedSessions: revoked },
       });
+      await persistUserAsync(req.auth!.user);
       saveStore();
       clearAuthCookies(req, res);
       res.json({ success: true, reloginRequired: true });
@@ -2264,12 +2280,16 @@ export function registerOfficeRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/account/sessions/:id/revoke", requireAuth, (req, res, next) => {
+  router.post("/account/sessions/:id/revoke", requireAuth, async (req, res, next) => {
     try {
       const store = getStore();
-      const target = store.sessions.find((s) => s.id === req.params.id && s.userId === req.auth!.userId);
+      let target = store.sessions.find((s) => s.id === req.params.id && s.userId === req.auth!.userId);
+      if (!target && isPostgresConfigured()) {
+        const pgSessions = await listUserActiveSessionsInPostgres(req.auth!.userId);
+        target = pgSessions.find((s) => s.id === req.params.id);
+      }
       if (!target) throw new NotFoundError("الجلسة");
-      target.isRevoked = true;
+      await revokeSessionAuthoritative(target.id);
       appendAuditLog({
         actorUserId: req.auth!.userId,
         action: "SESSION_REVOKED",
@@ -2285,18 +2305,22 @@ export function registerOfficeRoutes(router: express.Router): void {
     }
   });
 
-  router.post("/account/sessions/revoke-others", requireAuth, (req, res) => {
-    const count = revokeAllUserSessions(req.auth!.userId, req.auth!.sessionId);
-    appendAuditLog({
-      actorUserId: req.auth!.userId,
-      action: "ALL_OTHER_SESSIONS_REVOKED",
-      entityName: "Session",
-      entityId: req.auth!.userId,
-      ipAddress: getClientIp(req),
-      newValues: { revokedCount: count },
-    });
-    saveStore();
-    res.json({ success: true, revokedCount: count });
+  router.post("/account/sessions/revoke-others", requireAuth, async (req, res, next) => {
+    try {
+      const count = await revokeUserSessionsAuthoritative(req.auth!.userId, req.auth!.sessionId);
+      appendAuditLog({
+        actorUserId: req.auth!.userId,
+        action: "ALL_OTHER_SESSIONS_REVOKED",
+        entityName: "Session",
+        entityId: req.auth!.userId,
+        ipAddress: getClientIp(req),
+        newValues: { revokedCount: count },
+      });
+      saveStore();
+      res.json({ success: true, revokedCount: count });
+    } catch (err) {
+      next(err);
+    }
   });
 
   router.patch("/account/notification-prefs", requireAuth, (req, res, next) => {

@@ -14,7 +14,7 @@ import {
 import { apiRequest, ApiError } from "../lib/api.ts";
 import { useI18n } from "../i18n.tsx";
 import { BTN_PRIMARY, BTN_SECONDARY, BTN_TEAL, Field, INPUT_CLS, InlineAlert, Modal } from "./ui.tsx";
-import { evaluatePasswordStrength } from "./FirstTimeOfficeSetupWizard.tsx";
+import { evaluatePasswordStrength } from "../shared/passwordStrength.ts";
 
 interface ForgotPasswordModalProps {
   open: boolean;

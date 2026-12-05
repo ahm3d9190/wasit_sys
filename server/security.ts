@@ -251,6 +251,84 @@ const LEGACY_LOCAL_ENC_KEY = crypto
   .update("esnad2-wasit-local-vault-key-2026")
   .digest();
 
+// ---------------------------------------------------------------------------
+// Stateless HMAC-SHA256 Signed Session Tokens (Serverless Cold-Start Safe)
+// ---------------------------------------------------------------------------
+const SIGNED_TOKEN_PREFIX = "wsk1";
+
+export interface SignedSessionPayload {
+  v: 1;
+  sid: string;
+  uid: string;
+  csrf: string;
+  iat: number;
+  exp: number;
+  abs: number;
+  sup?: {
+    by?: string;
+    exp?: string;
+  };
+}
+
+function resolveSessionSigningSecret(): string | Buffer {
+  const envSecret = (process.env.SESSION_SECRET || "").trim();
+  if (envSecret.length > 0) return envSecret;
+  return RUNTIME_ENC_KEY;
+}
+
+export function signSessionToken(payload: SignedSessionPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const signingInput = `${SIGNED_TOKEN_PREFIX}.${encoded}`;
+  const sig = crypto
+    .createHmac("sha256", resolveSessionSigningSecret())
+    .update(signingInput, "utf8")
+    .digest("base64url");
+  return `${signingInput}.${sig}`;
+}
+
+export function verifySignedSessionToken(rawToken: string): SignedSessionPayload | null {
+  if (!rawToken || typeof rawToken !== "string") return null;
+  const parts = rawToken.trim().split(".");
+  if (parts.length !== 3 || parts[0] !== SIGNED_TOKEN_PREFIX) return null;
+  const [, encoded, providedSig] = parts;
+  if (!encoded || !providedSig) return null;
+  try {
+    const signingInput = `${SIGNED_TOKEN_PREFIX}.${encoded}`;
+    const expectedSig = crypto
+      .createHmac("sha256", resolveSessionSigningSecret())
+      .update(signingInput, "utf8")
+      .digest("base64url");
+    const providedBuf = Buffer.from(providedSig, "utf8");
+    const expectedBuf = Buffer.from(expectedSig, "utf8");
+    if (providedBuf.length !== expectedBuf.length) return null;
+    if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return null;
+
+    const decoded = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Partial<SignedSessionPayload>;
+    if (
+      decoded.v !== 1 ||
+      typeof decoded.sid !== "string" ||
+      !decoded.sid ||
+      typeof decoded.uid !== "string" ||
+      !decoded.uid ||
+      typeof decoded.csrf !== "string" ||
+      !decoded.csrf ||
+      typeof decoded.exp !== "number" ||
+      !Number.isFinite(decoded.exp) ||
+      typeof decoded.abs !== "number" ||
+      !Number.isFinite(decoded.abs)
+    ) {
+      return null;
+    }
+    const nowMs = Date.now();
+    if (nowMs > decoded.abs || nowMs > decoded.exp) {
+      return null;
+    }
+    return decoded as SignedSessionPayload;
+  } catch {
+    return null;
+  }
+}
+
 export function encryptSensitiveField(plaintext: string): string {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv("aes-256-gcm", RUNTIME_ENC_KEY, iv);
