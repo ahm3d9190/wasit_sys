@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import type { Request, Response, Router } from "express";
+import QRCode from "qrcode";
 import { z } from "zod";
 import type {
   DevPortalSessionRecord,
@@ -32,6 +33,7 @@ import {
   timingSafeStringEqual,
   validatePasswordStrength,
 } from "./security.ts";
+import { isPostgresConfigured } from "./db/postgresPool.ts";
 import {
   appendAuditLog,
   createDefaultDevVaultState,
@@ -39,17 +41,68 @@ import {
   isOfficeInitialized,
   restoreStoreState,
   saveStore,
+  saveStoreAndFlush,
+  syncStoreFromPostgresIfStale,
   type DatabaseState,
 } from "./store.ts";
 
 export interface DevVaultRouterDeps {
-  requireDevAuth: (req: Request, res: Response, next: () => void) => void;
+  requireDevAuth: (req: Request, res: Response, next: () => void) => void | Promise<void>;
   resolveConfiguredDevAuth: () => {
     envConfigured: boolean;
     email: string | null;
     passwordHash: string | null;
+    envSecretFingerprint?: string;
   };
   devLoginLimiter: BruteForceLimiter;
+}
+
+function getConfiguredRecoveryEnvKey(): string {
+  return (process.env.DEVELOPER_RECOVERY_KEY || process.env.DEV_MASTER_RECOVERY_KEY || "").trim();
+}
+
+const TOTP_VAULT_ENC_PREFIX = "dv1:";
+
+function resolveTotpVaultEncryptionKey(): Buffer | null {
+  const vaultEnv = (process.env.DEV_VAULT_SECRET || "").trim();
+  if (!vaultEnv) return null;
+  return crypto.createHash("sha256").update(vaultEnv, "utf8").digest();
+}
+
+function encryptTotpSecretWithVaultKey(secretBase32: string): string {
+  const vaultKey = resolveTotpVaultEncryptionKey();
+  if (!vaultKey) {
+    return encryptSensitiveField(secretBase32);
+  }
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", vaultKey, iv);
+  const encrypted = Buffer.concat([cipher.update(secretBase32, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${TOTP_VAULT_ENC_PREFIX}${iv.toString("hex")}:${tag.toString("hex")}:${encrypted.toString("hex")}`;
+}
+
+function decryptTotpSecretWithVaultKey(payload: string): string {
+  if (!payload) {
+    throw new Error("Empty encrypted TOTP secret");
+  }
+  if (payload.startsWith(TOTP_VAULT_ENC_PREFIX)) {
+    const raw = payload.slice(TOTP_VAULT_ENC_PREFIX.length);
+    const [ivHex, tagHex, cipherHex] = raw.split(":");
+    if (!ivHex || !tagHex || !cipherHex) {
+      throw new Error("Malformed dv1 encrypted TOTP payload");
+    }
+    const vaultKey = resolveTotpVaultEncryptionKey();
+    if (!vaultKey) {
+      throw new Error("DEV_VAULT_SECRET is missing");
+    }
+    const decipher = crypto.createDecipheriv("aes-256-gcm", vaultKey, Buffer.from(ivHex, "hex"));
+    decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+    return Buffer.concat([
+      decipher.update(Buffer.from(cipherHex, "hex")),
+      decipher.final(),
+    ]).toString("utf8");
+  }
+  return decryptSensitiveField(payload);
 }
 
 export interface DevAuthedReq extends Request {
@@ -297,7 +350,7 @@ export function verifyZeroTrustVaultGate(
   // 5. Verify 6-digit TOTP Code
   let totpSecretPlain = "";
   try {
-    totpSecretPlain = decryptSensitiveField(vault.totpSecretEncrypted!);
+    totpSecretPlain = decryptTotpSecretWithVaultKey(vault.totpSecretEncrypted!);
   } catch {
     res.status(500).json({
       code: "VAULT_TOTP_DECRYPT_ERROR",
@@ -484,7 +537,7 @@ export function buildVaultStatusResponse(
   const freeze = getFreezeStatus(vault);
   const vaultKeyViaEnv = Boolean((process.env.DEV_VAULT_SECRET || "").trim());
   const vaultKeyConfigured = vaultKeyViaEnv || Boolean(vault.vaultSecretHash);
-  const masterRecoveryViaEnv = Boolean((process.env.DEV_MASTER_RECOVERY_KEY || "").trim());
+  const masterRecoveryViaEnv = Boolean(getConfiguredRecoveryEnvKey());
   const masterRecoveryConfigured = masterRecoveryViaEnv || Boolean(vault.masterRecoveryKeyHash);
   const totpEnabled = Boolean(vault.totpEnabled && vault.totpSecretEncrypted);
 
@@ -535,7 +588,10 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
   // A. VAULT STATUS & SETUP (VAULT KEY, TOTP 2FA QR WIZARD, MASTER KEY)
   // ------------------------------------------------------------------
 
-  router.get("/vault/status", requireDevAuth, (_req, res) => {
+  router.get("/vault/status", requireDevAuth, async (_req, res) => {
+    if (isPostgresConfigured()) {
+      await syncStoreFromPostgresIfStale().catch(() => {});
+    }
     const store = getStore();
     const devCfg = resolveConfiguredDevAuth();
     res.json(buildVaultStatusResponse(store, devCfg));
@@ -594,10 +650,10 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
     const store = getStore();
     const vault = ensureVaultState(store);
 
-    if ((process.env.DEV_MASTER_RECOVERY_KEY || "").trim()) {
+    if (getConfiguredRecoveryEnvKey()) {
       res.status(409).json({
         code: "MASTER_RECOVERY_MANAGED_BY_ENV",
-        message: "مفتاح الاسترداد الرئيسي مُدار حالياً عبر متغير البيئة (DEV_MASTER_RECOVERY_KEY).",
+        message: "مفتاح الاسترداد الرئيسي مُدار حالياً عبر متغير البيئة (DEVELOPER_RECOVERY_KEY).",
       });
       return;
     }
@@ -616,13 +672,13 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
     appendVaultAudit(store, req, {
       action: alreadyActive ? "MASTER_RECOVERY_KEY_ROTATED" : "MASTER_RECOVERY_KEY_INITIALIZED",
       outcome: "ALLOWED",
-      details: "تم إصدار مفتاح الاسترداد الرئيسي للمطور (DEV_MASTER_RECOVERY_KEY) وتخزين بصمته المشفرة.",
+      details: "تم إصدار مفتاح الاسترداد الرئيسي للمطور (DEVELOPER_RECOVERY_KEY) وتخزين بصمته المشفرة.",
     });
     saveStore();
 
     res.status(201).json({
       masterRecoveryKey: plainKey,
-      envVarName: "DEV_MASTER_RECOVERY_KEY",
+      envVarName: "DEVELOPER_RECOVERY_KEY",
       envHashHelper: vault.masterRecoveryKeyHash,
       message: "تم إصدار مفتاح الاسترداد الرئيسي للمطور بنجاح. احفظه خارج النظام — يُعرض مرة واحدة فقط.",
       status: buildVaultStatusResponse(store, resolveConfiguredDevAuth()),
@@ -630,7 +686,10 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
   });
 
   // Step 1 of TOTP 2FA QR Wizard: generate Base32 secret & otpauth:// URI (requires Vault Gate if re-binding)
-  router.post("/vault/totp/init", requireDevAuth, (req: DevAuthedReq, res) => {
+  router.post("/vault/totp/init", requireDevAuth, async (req: DevAuthedReq, res) => {
+    if (isPostgresConfigured()) {
+      await syncStoreFromPostgresIfStale().catch(() => {});
+    }
     const store = getStore();
     const vault = ensureVaultState(store);
 
@@ -640,31 +699,48 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
 
     const secretBase32 = generateTotpBase32Secret(20);
     const accountEmail = req.devSession?.email || resolveConfiguredDevAuth().email || "developer@wasit.local";
+    const issuer = "WASIT DevConsole";
     const otpauthUri = buildTotpOtpAuthUri({
       accountEmail,
       secretBase32,
-      issuer: "WASIT DevConsole",
+      issuer,
+    });
+    const qrCodeDataUrl = await QRCode.toDataURL(otpauthUri, {
+      width: 240,
+      margin: 3,
+      errorCorrectionLevel: "M",
+      color: {
+        dark: "#0F1828",
+        light: "#FFFFFF",
+      },
     });
 
-    vault.pendingTotpSecretEncrypted = encryptSensitiveField(secretBase32);
+    vault.pendingTotpSecretEncrypted = encryptTotpSecretWithVaultKey(secretBase32);
     appendVaultAudit(store, req, {
       action: "TOTP_SETUP_INITIATED",
       outcome: "INFO",
       details: "تم بدء معالج ربط تطبيق المصادقة الثنائية (Google Authenticator / Authy).",
     });
-    saveStore();
+    await saveStoreAndFlush();
 
     res.json({
       secretBase32,
       otpauthUri,
+      qrCodeDataUrl,
       accountEmail,
-      issuer: "WASIT DevConsole",
+      issuer,
+      algorithm: "SHA1",
+      digits: 6,
+      period: 30,
       message: "امسح رمز QR عبر تطبيق Google Authenticator أو Authy ثم أدخل الرمز المكون من 6 أرقام لتأكيد الربط.",
     });
   });
 
   // Step 2 of TOTP 2FA QR Wizard: verify 6-digit code and activate TOTP
-  router.post("/vault/totp/confirm", requireDevAuth, (req: DevAuthedReq, res) => {
+  router.post("/vault/totp/confirm", requireDevAuth, async (req: DevAuthedReq, res) => {
+    if (isPostgresConfigured()) {
+      await syncStoreFromPostgresIfStale().catch(() => {});
+    }
     const store = getStore();
     const vault = ensureVaultState(store);
 
@@ -678,7 +754,7 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
     const code = String(req.body?.code || "").trim();
     let pendingSecret = "";
     try {
-      pendingSecret = decryptSensitiveField(vault.pendingTotpSecretEncrypted);
+      pendingSecret = decryptTotpSecretWithVaultKey(vault.pendingTotpSecretEncrypted);
     } catch {
       res.status(500).json({ message: "تعذر قراءة مفتاح TOTP المعلّق. يرجى إعادة البدء." });
       return;
@@ -690,14 +766,14 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
         outcome: "DENIED",
         details: "فشل تأكيد رمز التحقق الثنائي (6 أرقام غير مطابقة أثناء تفعيل TOTP).",
       });
-      saveStore();
+      await saveStoreAndFlush();
       res.status(400).json({
         message: "رمز التحقق غير صحيح. تأكد من ضبط وقت الهاتف وأدخل الرمز الحالي المكون من 6 أرقام.",
       });
       return;
     }
 
-    vault.totpSecretEncrypted = vault.pendingTotpSecretEncrypted;
+    vault.totpSecretEncrypted = encryptTotpSecretWithVaultKey(pendingSecret);
     vault.pendingTotpSecretEncrypted = null;
     vault.totpEnabled = true;
     vault.totpActivatedAt = new Date().toISOString();
@@ -708,7 +784,7 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
       outcome: "ALLOWED",
       details: "تم تفعيل المصادقة الثنائية (RFC 6238 TOTP) بنجاح وتشفير المفتاح عبر AES-256-GCM.",
     });
-    saveStore();
+    await saveStoreAndFlush();
 
     res.json({
       success: true,
@@ -721,11 +797,15 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
   // B. DEVELOPER FORGOT PASSWORD RECOVERY (PUBLIC ON /dev-console LOGIN)
   // ------------------------------------------------------------------
 
-  router.post("/auth/forgot-password", (req, res) => {
+  router.post("/auth/forgot-password", async (req, res) => {
+    if (isPostgresConfigured()) {
+      await syncStoreFromPostgresIfStale().catch(() => {});
+    }
     const cfg = resolveConfiguredDevAuth();
     if (!cfg.email) {
       res.status(400).json({
-        message: "لم يتم تهيئة حساب المطور بعد.",
+        code: "DEV_EMAIL_NOT_CONFIGURED",
+        message: "لم يتم ضبط البريد الإلكتروني للمطور (DEVELOPER_EMAIL) على الخادم بعد.",
       });
       return;
     }
@@ -734,8 +814,8 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
     const email = String(req.body?.email || "").trim().toLowerCase();
     const masterRecoveryKey = String(req.body?.masterRecoveryKey || "").trim();
     const totpCode = String(req.body?.totpCode || "").trim();
-    const newPassword = String(req.body?.newPassword || "");
-    const confirmPassword = String(req.body?.confirmPassword || "");
+    const newPassword = String(req.body?.newPassword || "").trim();
+    const confirmPassword = String(req.body?.confirmPassword || "").trim();
 
     const limitCheck = devLoginLimiter.check(ip, `dev-forgot:${email || "unknown"}`);
     if (limitCheck.blocked) {
@@ -761,28 +841,28 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
       return;
     }
 
-    // Verify Master Recovery Key configuration exists
+    // Verify Recovery Key configuration exists (DEVELOPER_RECOVERY_KEY / DEV_MASTER_RECOVERY_KEY or Vault Hash)
     const masterCheck = verifySecretAgainstEnvOrHash(
       masterRecoveryKey,
-      process.env.DEV_MASTER_RECOVERY_KEY,
+      getConfiguredRecoveryEnvKey(),
       vault.masterRecoveryKeyHash
     );
     if (!masterCheck.configured) {
       res.status(412).json({
         code: "MASTER_RECOVERY_NOT_CONFIGURED",
         message:
-          "مفتاح الاسترداد الرئيسي (DEV_MASTER_RECOVERY_KEY) غير مهيأ على الخادم. يرجى تعيينه في متغيرات البيئة أو من إعدادات الأمان.",
+          "مفتاح استرداد المطور (DEVELOPER_RECOVERY_KEY) غير مهيأ على الخادم. يرجى تعيينه في متغيرات البيئة (Vercel) أو من إعدادات الأمان.",
       });
       return;
     }
 
-    if (email !== cfg.email || !masterCheck.matched) {
+    if (!timingSafeStringEqual(email, cfg.email) || !masterCheck.matched) {
       devLoginLimiter.recordFailure(ip, `dev-forgot:${email || "unknown"}`);
       const fail = recordVaultFailureAndMaybeFreeze(
         store,
         req,
         "DEV_FORGOT_PASSWORD",
-        "فشل التحقق من بريد المطور أو مفتاح الاسترداد الرئيسي (DEV_MASTER_RECOVERY_KEY)",
+        "فشل التحقق من بريد المطور أو مفتاح الاسترداد (DEVELOPER_RECOVERY_KEY)",
         email || "unknown"
       );
       if (fail.frozenNow) {
@@ -796,7 +876,7 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
       }
       res.status(403).json({
         code: "DEV_RECOVERY_INVALID",
-        message: "البريد الإلكتروني أو مفتاح الاسترداد الرئيسي غير صحيح.",
+        message: "البريد الإلكتروني أو مفتاح الاسترداد غير صحيح.",
       });
       return;
     }
@@ -805,7 +885,7 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
     if (vault.totpEnabled && vault.totpSecretEncrypted) {
       let totpSecretPlain = "";
       try {
-        totpSecretPlain = decryptSensitiveField(vault.totpSecretEncrypted);
+        totpSecretPlain = decryptTotpSecretWithVaultKey(vault.totpSecretEncrypted);
       } catch {
         res.status(500).json({ message: "تعذر التحقق من سر المصادقة الثنائية على الخادم." });
         return;
@@ -846,18 +926,28 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const newHash = hashSaltedSha256(newPassword);
     vault.failedAttempts = 0;
     vault.frozenUntil = null;
     devLoginLimiter.recordSuccess(ip, `dev-forgot:${email}`);
+    devLoginLimiter.recordSuccess(ip, email);
 
-    // Update local credentials store and revoke ALL developer sessions
+    // Update credentials store, bind recovery override if env password was active, and revoke ALL developer sessions
     store.devPortal.credentials = {
       email: cfg.email,
       passwordHash: newHash,
-      claimedAt: store.devPortal.credentials?.claimedAt || new Date().toISOString(),
+      claimedAt: store.devPortal.credentials?.claimedAt || nowIso,
     };
-    for (const s of store.devPortal.sessions) {
+    store.devPortal.credentialsUpdatedAt = nowIso;
+    if (cfg.envConfigured || cfg.envSecretFingerprint) {
+      store.devPortal.recoveryOverride = {
+        email: cfg.email,
+        envSecretFingerprint: cfg.envSecretFingerprint || "MISSING_ENV_PASSWORD",
+        updatedAt: nowIso,
+      };
+    }
+    for (const s of store.devPortal.sessions || []) {
       s.isRevoked = true;
     }
 
@@ -865,18 +955,17 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
       action: "DEV_PASSWORD_RECOVERED",
       outcome: "ALLOWED",
       actorEmail: cfg.email,
-      details: cfg.envConfigured
-        ? "تم التحقق عبر مفتاح الاسترداد الرئيسي + TOTP وإصدار بصمة كلمة مرور جديدة لتحديث متغير البيئة DEV_PORTAL_PASSWORD_HASH."
-        : "تمت إعادة تعيين كلمة مرور المطور بنجاح عبر مفتاح الاسترداد الرئيسي + TOTP وإنهاء كافة الجلسات السابقة.",
+      details:
+        "تمت إعادة تعيين كلمة مرور المطور بنجاح عبر مفتاح الاسترداد وإنهاء كافة الجلسات السابقة.",
     });
-    saveStore();
+    await saveStoreAndFlush();
 
     res.json({
       success: true,
       envConfigured: cfg.envConfigured,
       envHashHelper: newHash,
       message: cfg.envConfigured
-        ? "تم التحقق الأمني بنجاح! لأن كلمة المرور مرتبطة بمتغير البيئة DEV_PORTAL_PASSWORD_HASH، انسخ البصمة الجديدة وحدّث المتغير في إعدادات الخادم."
+        ? "تمت إعادة تعيين كلمة مرور المطور وتفعيلها فوراً! يمكنك تسجيل الدخول الآن بالكلمة الجديدة (كما يمكنك نسخ البصمة أدناه لتحديث متغير البيئة عند الحاجة)."
         : "تم تحديث كلمة مرور بوابة المطور بنجاح وإنهاء كافة الجلسات السابقة. يمكنك الآن تسجيل الدخول بكلمة المرور الجديدة.",
     });
   });
@@ -885,11 +974,11 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
   // C. VAULT-PROTECTED DEVELOPER PASSWORD CHANGE
   // ------------------------------------------------------------------
 
-  router.post("/credentials/dev-password", requireDevAuth, (req: DevAuthedReq, res) => {
+  router.post("/credentials/dev-password", requireDevAuth, async (req: DevAuthedReq, res) => {
     if (!verifyZeroTrustVaultGate(req, res, "DEV_PASSWORD_CHANGE")) return;
 
-    const newPassword = String(req.body?.newPassword || "");
-    const confirmPassword = String(req.body?.confirmPassword || "");
+    const newPassword = String(req.body?.newPassword || "").trim();
+    const confirmPassword = String(req.body?.confirmPassword || "").trim();
 
     if (newPassword !== confirmPassword) {
       res.status(400).json({ message: "كلمتا المرور غير متطابقتين." });
@@ -903,37 +992,42 @@ export function registerDevVaultRoutes(router: Router, deps: DevVaultRouterDeps)
 
     const store = getStore();
     const cfg = resolveConfiguredDevAuth();
+    const nowIso = new Date().toISOString();
     const newHash = hashSaltedSha256(newPassword);
     const devEmail = req.devSession?.email || cfg.email || "developer@wasit.local";
 
     store.devPortal.credentials = {
       email: devEmail,
       passwordHash: newHash,
-      claimedAt: store.devPortal.credentials?.claimedAt || new Date().toISOString(),
+      claimedAt: store.devPortal.credentials?.claimedAt || nowIso,
     };
+    store.devPortal.credentialsUpdatedAt = nowIso;
+    if (cfg.envConfigured || cfg.envSecretFingerprint) {
+      store.devPortal.recoveryOverride = {
+        email: devEmail,
+        envSecretFingerprint: cfg.envSecretFingerprint || "MISSING_ENV_PASSWORD",
+        updatedAt: nowIso,
+      };
+    }
 
     // Revoke all other active dev sessions while keeping current session alive
     const currentSessionId = req.devSession?.id;
-    for (const s of store.devPortal.sessions) {
+    for (const s of store.devPortal.sessions || []) {
       if (s.id !== currentSessionId) s.isRevoked = true;
     }
 
     appendVaultAudit(store, req, {
       action: "DEV_PASSWORD_CHANGED",
       outcome: "ALLOWED",
-      details: cfg.envConfigured
-        ? "تم تغيير كلمة مرور المطور (مع إصدار بصمة envHashHelper لتحديث DEV_PORTAL_PASSWORD_HASH)."
-        : "تم تغيير كلمة مرور بوابة المطور وإنهاء كافة جلسات المطور الأخرى.",
+      details: "تم تغيير كلمة مرور بوابة المطور وتفعيلها مع إنهاء كافة جلسات المطور الأخرى.",
     });
-    saveStore();
+    await saveStoreAndFlush();
 
     res.json({
       success: true,
       envConfigured: cfg.envConfigured,
       envHashHelper: newHash,
-      message: cfg.envConfigured
-        ? "تم التحقق عبر درع الخزنة! يرجى تحديث متغير البيئة DEV_PORTAL_PASSWORD_HASH بالبصمة الجديدة أدناه."
-        : "تم تغيير كلمة مرور المطور بنجاح وإنهاء جميع الجلسات الأخرى.",
+      message: "تم تغيير كلمة مرور المطور بنجاح وإنهاء جميع الجلسات الأخرى.",
       status: buildVaultStatusResponse(store, resolveConfiguredDevAuth()),
     });
   });

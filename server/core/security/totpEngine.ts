@@ -110,16 +110,20 @@ export function buildTotpOtpAuthUri(params: {
   secretBase32: string;
   issuer?: string;
 }): string {
-  const issuer = params.issuer || "WASIT DevConsole";
-  const label = `${encodeURIComponent(issuer)}:${encodeURIComponent(params.accountEmail)}`;
+  const issuer = (params.issuer || "WASIT DevConsole").trim() || "WASIT DevConsole";
+  const accountEmail = (params.accountEmail || "developer@wasit.local").trim();
+  const secretBase32 = params.secretBase32.toUpperCase().replace(/[^A-Z2-7]/g, "");
+  const label = `${encodeURIComponent(issuer)}:${encodeURIComponent(accountEmail)}`;
   const query = new URLSearchParams({
-    secret: params.secretBase32,
+    secret: secretBase32,
     issuer,
     algorithm: "SHA1",
     digits: "6",
     period: "30",
-  });
-  return `otpauth://totp/${label}?${query.toString()}`;
+  })
+    .toString()
+    .replace(/\+/g, "%20");
+  return `otpauth://totp/${label}?${query}`;
 }
 
 /**

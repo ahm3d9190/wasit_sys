@@ -16,8 +16,8 @@ import {
   UserCheck,
   UserCog,
 } from "lucide-react";
+import QRCode from "qrcode";
 import { devApiRequest, DevApiError } from "../core/security/authHelpers";
-import { renderQrSvg } from "../lib/qrCode";
 import type { DevVaultStatusResponse } from "../shared/types";
 import { DevVaultAuthModal, type VaultCredentialsPayload } from "./DevVaultAuthModal";
 
@@ -61,7 +61,9 @@ export function DevSecurityVaultPanel({
     secretBase32: string;
     otpauthUri: string;
     accountEmail: string;
+    qrCodeDataUrl?: string;
   } | null>(null);
+  const [totpQrDataUrl, setTotpQrDataUrl] = useState<string>("");
   const [totpVerifyCode, setTotpVerifyCode] = useState("");
   const [totpVerifying, setTotpVerifying] = useState(false);
 
@@ -97,6 +99,39 @@ export function DevSecurityVaultPanel({
     }, 1000);
     return () => clearInterval(t);
   }, [freezeRemaining]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!totpSetup?.otpauthUri) {
+      setTotpQrDataUrl("");
+      return;
+    }
+    if (totpSetup.qrCodeDataUrl) {
+      setTotpQrDataUrl(totpSetup.qrCodeDataUrl);
+    }
+    void QRCode.toDataURL(totpSetup.otpauthUri, {
+      width: 240,
+      margin: 3,
+      errorCorrectionLevel: "M",
+      color: {
+        dark: "#0F1828",
+        light: "#FFFFFF",
+      },
+    })
+      .then((dataUrl) => {
+        if (!cancelled) {
+          setTotpQrDataUrl(dataUrl);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && totpSetup.qrCodeDataUrl) {
+          setTotpQrDataUrl(totpSetup.qrCodeDataUrl);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [totpSetup]);
 
   const copyText = (id: string, value: string) => {
     void navigator.clipboard?.writeText(value);
@@ -162,6 +197,7 @@ export function DevSecurityVaultPanel({
       const res = await devApiRequest<{
         secretBase32: string;
         otpauthUri: string;
+        qrCodeDataUrl?: string;
         accountEmail: string;
         message: string;
       }>("/vault/totp/init", { method: "POST", body: {} });
@@ -169,6 +205,7 @@ export function DevSecurityVaultPanel({
         secretBase32: res.secretBase32,
         otpauthUri: res.otpauthUri,
         accountEmail: res.accountEmail,
+        qrCodeDataUrl: res.qrCodeDataUrl,
       });
       setTotpVerifyCode("");
       onNotify(res.message, "success");
@@ -254,6 +291,7 @@ export function DevSecurityVaultPanel({
         const res = await devApiRequest<{
           secretBase32: string;
           otpauthUri: string;
+          qrCodeDataUrl?: string;
           accountEmail: string;
           message: string;
         }>("/vault/totp/init", { method: "POST", body: { ...creds } });
@@ -261,6 +299,7 @@ export function DevSecurityVaultPanel({
           secretBase32: res.secretBase32,
           otpauthUri: res.otpauthUri,
           accountEmail: res.accountEmail,
+          qrCodeDataUrl: res.qrCodeDataUrl,
         });
         setTotpVerifyCode("");
         onNotify(res.message, "success");
@@ -357,10 +396,6 @@ export function DevSecurityVaultPanel({
         return { title: "", desc: "", tone: "primary" as const };
     }
   })();
-
-  const totpQrSvg = totpSetup
-    ? renderQrSvg(totpSetup.otpauthUri, { sizePx: 184, darkColor: "#0F1828" })
-    : "";
 
   return (
     <div className="space-y-6">
@@ -601,15 +636,18 @@ export function DevSecurityVaultPanel({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-[210px_1fr] gap-5 items-center">
-              <div className="bg-white p-3 rounded-xl inline-flex items-center justify-center mx-auto">
-                {/* Offline scannable QR SVG generated locally with zero external calls */}
-                <img
-                  src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(totpQrSvg)}`}
-                  alt="TOTP QR Code"
-                  width={184}
-                  height={184}
-                  className="block rounded"
-                />
+              <div className="bg-white p-3 rounded-xl inline-flex items-center justify-center mx-auto w-[208px] h-[208px]">
+                {totpQrDataUrl ? (
+                  <img
+                    src={totpQrDataUrl}
+                    alt="TOTP QR Code"
+                    width={184}
+                    height={184}
+                    className="block rounded w-[184px] h-[184px]"
+                  />
+                ) : (
+                  <span className="text-xs text-slate-500 font-semibold">جارٍ توليد رمز QR...</span>
+                )}
               </div>
 
               <div className="space-y-3">
