@@ -1,0 +1,10 @@
+{
+  "name": "Remix ESNAD 2 – إسناد",
+  "description": "نظام إدارة عمليات مكتب استقدام العمالة المتكامل — مكتب واسط التعاون للاستقدام",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
