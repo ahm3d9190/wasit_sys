@@ -36,17 +36,22 @@ import {
 } from "./repositories/storeRepository.ts";
 import {
   CSRF_COOKIE_NAME,
+  DEV_SESSION_COOKIE_NAME,
+  LEGACY_DEV_SESSION_COOKIE_NAME,
   generateSecureToken,
   hashPasswordSync,
   hashToken,
   isProductionRuntime,
   parseCookies,
   SESSION_COOKIE_NAME,
+  signDeveloperSessionToken,
   signSessionToken,
   timingSafeStringEqual,
   validatePasswordStrength,
   verifyPasswordSync,
+  verifySignedDeveloperSessionToken,
 } from "./security.ts";
+import { isPostgresConfigured } from "./db/postgresPool.ts";
 import {
   appendAuditLog,
   createDefaultDevVaultState,
@@ -56,7 +61,9 @@ import {
   persistSessionAsync,
   registerSessionInIndex,
   saveStore,
+  saveStoreAndFlush,
   setDevVaultPassword,
+  syncStoreFromPostgresIfStale,
   toPublicUser,
   type InternalSession,
   type InternalUser,
@@ -73,7 +80,6 @@ import { executeGovernedBotTool, getBotCircuitBreakerStatus, queryBotForensicAud
 import { WASIT_BOT_TOOL_CATALOG } from "./services/wasitBotTools.ts";
 import { validateLearnedSkillsCompatibility } from "./services/wasitBotV3Engine.ts";
 
-const DEV_SESSION_COOKIE = "wasit_dev_session";
 const DEV_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 const SUPPORT_ACCESS_TTL_MS = 15 * 60 * 1000; // Strictly 15 minutes
 
@@ -85,78 +91,348 @@ const devLoginLimiter = new BruteForceLimiter({
 
 function isHttpsRequest(req: Request): boolean {
   const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
-  return req.secure || proto === "https";
+  const origin = String(req.headers.origin || "").toLowerCase();
+  const referer = String(req.headers.referer || "").toLowerCase();
+  return (
+    req.secure ||
+    proto === "https" ||
+    origin.startsWith("https://") ||
+    referer.startsWith("https://") ||
+    isProductionRuntime()
+  );
 }
 
-function buildCookieString(name: string, value: string, maxAgeSeconds: number, isHttps: boolean): string {
-  const parts = [`${name}=${encodeURIComponent(value)}`, "Path=/", "HttpOnly", `Max-Age=${maxAgeSeconds}`];
-  if (isHttps) {
-    parts.push("SameSite=None", "Secure", "Partitioned");
-  } else {
-    parts.push("SameSite=Lax");
+function setDevAuthCookies(req: Request, res: Response, rawToken: string): void {
+  const isHttps = isHttpsRequest(req);
+  res.cookie(DEV_SESSION_COOKIE_NAME, rawToken, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: "lax",
+    path: "/",
+    maxAge: DEV_SESSION_TTL_MS,
+  });
+  // Clean up any legacy cookie name so only developer_session stays active
+  if (req.headers.cookie && req.headers.cookie.includes(LEGACY_DEV_SESSION_COOKIE_NAME)) {
+    res.clearCookie(LEGACY_DEV_SESSION_COOKIE_NAME, {
+      httpOnly: true,
+      secure: isHttps,
+      sameSite: "lax",
+      path: "/",
+    });
   }
-  return parts.join("; ");
 }
 
-function resolveConfiguredDevAuth(): {
+function clearDevAuthCookies(req: Request, res: Response): void {
+  const isHttps = isHttpsRequest(req);
+  res.clearCookie(DEV_SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: "lax",
+    path: "/",
+  });
+  res.clearCookie(LEGACY_DEV_SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: "lax",
+    path: "/",
+  });
+}
+
+export interface ResolvedDevAuthConfig {
   envConfigured: boolean;
+  envPartial: boolean;
+  missingEnvVars: string[];
+  source: "ENV" | "ENV_RECOVERY_OVERRIDE" | "DB_CLAIMED" | "UNCONFIGURED";
   email: string | null;
   passwordHash: string | null;
-} {
-  const envEmail = (process.env.DEV_PORTAL_EMAIL || "").trim().toLowerCase();
-  const envHash = (process.env.DEV_PORTAL_PASSWORD_HASH || "").trim();
-  if (envEmail && envHash) {
-    return { envConfigured: true, email: envEmail, passwordHash: envHash };
+  allowPlainSecret: boolean;
+  allowHexSha256: boolean;
+  envSecretFingerprint: string;
+}
+
+function resolveEnvPasswordCandidate(): {
+  value: string;
+  allowPlainSecret: boolean;
+  allowHexSha256: boolean;
+} | null {
+  const devPassHash = (process.env.DEVELOPER_PASSWORD_HASH || "").trim();
+  if (devPassHash) {
+    return { value: devPassHash, allowPlainSecret: true, allowHexSha256: true };
   }
+  const devPass = (process.env.DEVELOPER_PASSWORD || "").trim();
+  if (devPass) {
+    return { value: devPass, allowPlainSecret: true, allowHexSha256: false };
+  }
+  const legacyHash = (process.env.DEV_PORTAL_PASSWORD_HASH || "").trim();
+  if (legacyHash) {
+    return { value: legacyHash, allowPlainSecret: true, allowHexSha256: true };
+  }
+  const legacyPass = (process.env.DEV_PORTAL_PASSWORD || "").trim();
+  if (legacyPass) {
+    return { value: legacyPass, allowPlainSecret: true, allowHexSha256: false };
+  }
+  return null;
+}
+
+function resolveConfiguredDevAuth(): ResolvedDevAuthConfig {
+  const envEmail = (process.env.DEVELOPER_EMAIL || process.env.DEV_PORTAL_EMAIL || "").trim().toLowerCase();
+  const envSecret = resolveEnvPasswordCandidate();
   const store = getStore();
-  if (store.devPortal.credentials) {
+  const override = store.devPortal.recoveryOverride;
+
+  if (envEmail && envSecret) {
+    const fingerprint = hashToken(envSecret.value);
+    if (
+      override &&
+      override.email === envEmail &&
+      override.envSecretFingerprint === fingerprint &&
+      store.devPortal.credentials?.email?.trim().toLowerCase() === envEmail &&
+      store.devPortal.credentials?.passwordHash
+    ) {
+      return {
+        envConfigured: true,
+        envPartial: false,
+        missingEnvVars: [],
+        source: "ENV_RECOVERY_OVERRIDE",
+        email: envEmail,
+        passwordHash: store.devPortal.credentials.passwordHash,
+        allowPlainSecret: false,
+        allowHexSha256: true,
+        envSecretFingerprint: fingerprint,
+      };
+    }
     return {
-      envConfigured: false,
-      email: store.devPortal.credentials.email.trim().toLowerCase(),
-      passwordHash: store.devPortal.credentials.passwordHash,
+      envConfigured: true,
+      envPartial: false,
+      missingEnvVars: [],
+      source: "ENV",
+      email: envEmail,
+      passwordHash: envSecret.value,
+      allowPlainSecret: envSecret.allowPlainSecret,
+      allowHexSha256: envSecret.allowHexSha256,
+      envSecretFingerprint: fingerprint,
     };
   }
-  return { envConfigured: false, email: null, passwordHash: null };
+
+  if (envEmail && !envSecret) {
+    if (
+      override &&
+      override.email === envEmail &&
+      override.envSecretFingerprint === "MISSING_ENV_PASSWORD" &&
+      store.devPortal.credentials?.email?.trim().toLowerCase() === envEmail &&
+      store.devPortal.credentials?.passwordHash
+    ) {
+      return {
+        envConfigured: true,
+        envPartial: false,
+        missingEnvVars: [],
+        source: "ENV_RECOVERY_OVERRIDE",
+        email: envEmail,
+        passwordHash: store.devPortal.credentials.passwordHash,
+        allowPlainSecret: false,
+        allowHexSha256: true,
+        envSecretFingerprint: "MISSING_ENV_PASSWORD",
+      };
+    }
+    return {
+      envConfigured: false,
+      envPartial: true,
+      missingEnvVars: ["DEVELOPER_PASSWORD"],
+      source: "UNCONFIGURED",
+      email: envEmail,
+      passwordHash: null,
+      allowPlainSecret: false,
+      allowHexSha256: false,
+      envSecretFingerprint: "MISSING_ENV_PASSWORD",
+    };
+  }
+
+  if (!envEmail && envSecret) {
+    return {
+      envConfigured: false,
+      envPartial: true,
+      missingEnvVars: ["DEVELOPER_EMAIL"],
+      source: "UNCONFIGURED",
+      email: null,
+      passwordHash: null,
+      allowPlainSecret: false,
+      allowHexSha256: false,
+      envSecretFingerprint: hashToken(envSecret.value),
+    };
+  }
+
+  if (store.devPortal.credentials?.email && store.devPortal.credentials?.passwordHash) {
+    return {
+      envConfigured: false,
+      envPartial: false,
+      missingEnvVars: [],
+      source: "DB_CLAIMED",
+      email: store.devPortal.credentials.email.trim().toLowerCase(),
+      passwordHash: store.devPortal.credentials.passwordHash,
+      allowPlainSecret: false,
+      allowHexSha256: true,
+      envSecretFingerprint: "",
+    };
+  }
+
+  return {
+    envConfigured: false,
+    envPartial: false,
+    missingEnvVars: ["DEVELOPER_EMAIL", "DEVELOPER_PASSWORD"],
+    source: "UNCONFIGURED",
+    email: null,
+    passwordHash: null,
+    allowPlainSecret: false,
+    allowHexSha256: false,
+    envSecretFingerprint: "",
+  };
+}
+
+function verifyDevPasswordSecret(
+  rawPassword: string,
+  storedSecret: string,
+  options: { allowPlainSecret: boolean; allowHexSha256: boolean }
+): boolean {
+  const trimmedInput = String(rawPassword ?? "").trim();
+  const trimmedStored = String(storedSecret ?? "").trim();
+  if (!trimmedInput || !trimmedStored) return false;
+
+  if (trimmedStored.startsWith("scrypt$")) {
+    return verifyPasswordSync(trimmedInput, trimmedStored);
+  }
+  if (trimmedStored.startsWith("sha256$")) {
+    return verifySaltedSha256(trimmedInput, trimmedStored);
+  }
+  if (options.allowHexSha256 && /^[a-f0-9]{64}$/i.test(trimmedStored)) {
+    return verifySaltedSha256(trimmedInput, trimmedStored);
+  }
+  if (options.allowPlainSecret) {
+    return verifyConstantTimeSecret(trimmedInput, trimmedStored);
+  }
+  return false;
+}
+
+function buildMissingDevEnvMessage(missingEnvVars: string[]): string {
+  const joined = missingEnvVars.join(" و ");
+  return `إعدادات دخول المطور غير مكتملة على الخادم: متغير البيئة (${joined}) غير مضبوط. يرجى إضافته في إعدادات البيئة (Vercel Environment Variables) ثم إعادة النشر.`;
 }
 
 interface DevAuthenticatedRequest extends Request {
   devSession?: DevPortalSessionRecord;
 }
 
-function requireDevAuth(req: DevAuthenticatedRequest, res: Response, next: NextFunction): void {
-  const store = getStore();
+async function resolveDevSessionFromRequest(
+  req: Request
+): Promise<{ session: DevPortalSessionRecord | null; viaCookie: boolean; expiredOrRevoked: boolean }> {
   const cookies = parseCookies(req.headers.cookie);
   const authHeader = req.headers.authorization || "";
   const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  const rawToken = bearerToken || cookies[DEV_SESSION_COOKIE] || "";
+  const cookieToken =
+    (cookies[DEV_SESSION_COOKIE_NAME] || cookies[LEGACY_DEV_SESSION_COOKIE_NAME] || "").trim();
 
-  if (!rawToken) {
-    res.status(401).json({ code: "DEV_UNAUTHORIZED", message: "يرجى تسجيل الدخول للوحة تحكم المطور." });
-    return;
+  const candidates: Array<{ rawToken: string; viaCookie: boolean }> = [];
+  if (bearerToken) candidates.push({ rawToken: bearerToken, viaCookie: false });
+  if (cookieToken && cookieToken !== bearerToken) {
+    candidates.push({ rawToken: cookieToken, viaCookie: true });
+  }
+  if (candidates.length === 0) {
+    return { session: null, viaCookie: false, expiredOrRevoked: false };
   }
 
-  const tokenHash = hashToken(rawToken);
-  const session = store.devPortal.sessions.find((s) => s.tokenHash === tokenHash && !s.isRevoked);
-  if (!session || new Date(session.expiresAt).getTime() <= Date.now()) {
-    res.status(401).json({ code: "DEV_SESSION_EXPIRED", message: "انتهت صلاحية جلسة المطور. يرجى إعادة الدخول." });
-    return;
+  let sawExpiredOrRevoked = false;
+  let store = getStore();
+  let syncedOnce = false;
+
+  for (const candidate of candidates) {
+    const tokenHash = hashToken(candidate.rawToken);
+    const signed = verifySignedDeveloperSessionToken(candidate.rawToken);
+
+    let dbSession = (store.devPortal.sessions || []).find(
+      (s) => s.tokenHash === tokenHash || (signed && s.id === signed.sid)
+    );
+    if (!dbSession && !syncedOnce && isPostgresConfigured()) {
+      syncedOnce = true;
+      await syncStoreFromPostgresIfStale().catch(() => {});
+      store = getStore();
+      dbSession = (store.devPortal.sessions || []).find(
+        (s) => s.tokenHash === tokenHash || (signed && s.id === signed.sid)
+      );
+    }
+
+    if (dbSession) {
+      if (dbSession.isRevoked || new Date(dbSession.expiresAt).getTime() <= Date.now()) {
+        sawExpiredOrRevoked = true;
+        continue;
+      }
+      return { session: dbSession, viaCookie: candidate.viaCookie, expiredOrRevoked: false };
+    }
+
+    if (signed) {
+      const credsUpdatedMs = store.devPortal.credentialsUpdatedAt
+        ? new Date(store.devPortal.credentialsUpdatedAt).getTime()
+        : 0;
+      if (credsUpdatedMs > 0 && signed.iat < credsUpdatedMs) {
+        sawExpiredOrRevoked = true;
+        continue;
+      }
+      const reconstructed: DevPortalSessionRecord = {
+        id: signed.sid,
+        email: signed.email,
+        tokenHash,
+        csrfToken: signed.csrf,
+        ipAddress: getClientIp(req),
+        userAgent: String(req.headers["user-agent"] || "unknown").slice(0, 200),
+        createdAt: new Date(signed.iat).toISOString(),
+        expiresAt: new Date(signed.exp).toISOString(),
+        isRevoked: false,
+      };
+      return { session: reconstructed, viaCookie: candidate.viaCookie, expiredOrRevoked: false };
+    }
+
+    sawExpiredOrRevoked = true;
   }
 
-  // CSRF & Origin guard for state-mutating developer actions
-  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method.toUpperCase())) {
-    if (!verifySameOriginRequest(req)) {
-      res.status(403).json({ code: "CSRF_ORIGIN_MISMATCH", message: "مصدر الطلب غير مصرح به." });
+  return { session: null, viaCookie: false, expiredOrRevoked: sawExpiredOrRevoked };
+}
+
+async function requireDevAuth(req: DevAuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const resolved = await resolveDevSessionFromRequest(req);
+
+    if (!resolved.session) {
+      if (resolved.expiredOrRevoked) {
+        res.status(401).json({
+          code: "DEV_SESSION_EXPIRED",
+          message: "انتهت صلاحية جلسة المطور أو تم إنهاؤها. يرجى إعادة تسجيل الدخول.",
+        });
+        return;
+      }
+      res.status(401).json({
+        code: "DEV_UNAUTHORIZED",
+        message: "يرجى تسجيل الدخول للوحة تحكم المطور.",
+      });
       return;
     }
-    const headerCsrf = String(req.headers["x-dev-csrf-token"] || "");
-    if (!bearerToken && (!headerCsrf || !timingSafeStringEqual(headerCsrf, session.csrfToken))) {
-      res.status(403).json({ code: "DEV_CSRF_INVALID", message: "رمز الحماية (CSRF) للوحة المطور غير صالح." });
-      return;
-    }
-  }
 
-  req.devSession = session;
-  next();
+    // CSRF & Origin guard for state-mutating developer actions
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method.toUpperCase())) {
+      const hasOriginOrReferer = Boolean(req.headers.origin || req.headers.referer);
+      if ((resolved.viaCookie || hasOriginOrReferer) && !verifySameOriginRequest(req)) {
+        res.status(403).json({ code: "CSRF_ORIGIN_MISMATCH", message: "مصدر الطلب غير مصرح به." });
+        return;
+      }
+      const headerCsrf = String(req.headers["x-dev-csrf-token"] || "");
+      if (resolved.viaCookie && (!headerCsrf || !timingSafeStringEqual(headerCsrf, resolved.session.csrfToken))) {
+        res.status(403).json({ code: "DEV_CSRF_INVALID", message: "رمز الحماية (CSRF) للوحة المطور غير صالح." });
+        return;
+      }
+    }
+
+    req.devSession = resolved.session;
+    next();
+  } catch {
+    res.status(500).json({ code: "DEV_AUTH_CHECK_ERROR", message: "تعذر التحقق من جلسة المطور." });
+  }
 }
 
 export function buildPublicRuntimePolicy(): RuntimePolicyResponse {
@@ -299,46 +575,50 @@ export function parseBackendErrorStack(err: unknown): {
 export function createDevConsoleRouter(): express.Router {
   const router = express.Router();
 
+  // Strictly forbid CDN/browser caching across all isolated Developer Portal endpoints
+  router.use((_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+    next();
+  });
+
   // ------------------------------------------------------------------
   // 1. ISOLATED DEVELOPER AUTHENTICATION (CLAIM / LOGIN / STATUS / LOGOUT)
   // ------------------------------------------------------------------
 
-  router.get("/auth/status", (req, res) => {
+  router.get("/auth/status", async (req, res) => {
+    if (isPostgresConfigured()) {
+      await syncStoreFromPostgresIfStale().catch(() => {});
+    }
     const cfg = resolveConfiguredDevAuth();
     const store = getStore();
-    const cookies = parseCookies(req.headers.cookie);
-    const authHeader = req.headers.authorization || "";
-    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    const rawToken = bearerToken || cookies[DEV_SESSION_COOKIE] || "";
+    const resolved = await resolveDevSessionFromRequest(req);
 
-    let authenticated = false;
-    let email: string | null = null;
-    let csrfToken: string | null = null;
-
-    if (rawToken) {
-      const tokenHash = hashToken(rawToken);
-      const sess = store.devPortal.sessions.find(
-        (s) => s.tokenHash === tokenHash && !s.isRevoked && new Date(s.expiresAt).getTime() > Date.now()
-      );
-      if (sess) {
-        authenticated = true;
-        email = sess.email;
-        csrfToken = sess.csrfToken;
-      }
-    }
+    const authenticated = Boolean(resolved.session);
+    const email = resolved.session?.email ?? null;
+    const csrfToken = resolved.session?.csrfToken ?? null;
 
     const vault = store.devPortal.vault;
     const totpEnabled = Boolean(vault?.totpEnabled && vault?.totpSecretEncrypted);
     const masterRecoveryConfigured = Boolean(
-      (process.env.DEV_MASTER_RECOVERY_KEY || "").trim() || vault?.masterRecoveryKeyHash
+      (process.env.DEVELOPER_RECOVERY_KEY || process.env.DEV_MASTER_RECOVERY_KEY || "").trim() ||
+        vault?.masterRecoveryKeyHash
     );
+    const isProd = isProductionRuntime();
+    const needsInitialSetup = !isProd && !cfg.envConfigured && !cfg.envPartial && !cfg.email;
+    const envMissingInProduction =
+      (isProd && (!cfg.envConfigured || cfg.envPartial)) || cfg.envPartial;
 
     res.json({
       authenticated,
       email,
       csrfToken,
       envConfigured: cfg.envConfigured,
-      needsInitialSetup: !cfg.envConfigured && !cfg.email,
+      envPartial: cfg.envPartial,
+      envMissingInProduction,
+      missingEnvVars: cfg.missingEnvVars,
+      needsInitialSetup,
       totpEnabled,
       masterRecoveryConfigured,
     });
@@ -346,14 +626,13 @@ export function createDevConsoleRouter(): express.Router {
 
   // One-time atomic local developer claim.
   // Hardened: always disabled on production hosts, and outside an explicit
-  // local development runtime a DEV_CLAIM_TOKEN is mandatory. This prevents an
-  // internet-exposed deployment that forgot NODE_ENV=production from being
-  // claimed by an anonymous attacker.
-  router.post("/auth/claim", (req, res) => {
+  // local development runtime a DEV_CLAIM_TOKEN is mandatory.
+  router.post("/auth/claim", async (req, res) => {
     if (isProductionRuntime()) {
       res.status(403).json({
         code: "DEV_CLAIM_DISABLED_IN_PROD",
-        message: "التهيئة المباشرة لحساب المطور معطلة في بيئة الإنتاج. يرجى ضبط متغيرات البيئة DEV_PORTAL_EMAIL و DEV_PORTAL_PASSWORD_HASH.",
+        message:
+          "التهيئة المباشرة لحساب المطور معطلة في بيئة الإنتاج. يرجى ضبط متغيرات البيئة DEVELOPER_EMAIL و DEVELOPER_PASSWORD في Vercel.",
       });
       return;
     }
@@ -386,7 +665,7 @@ export function createDevConsoleRouter(): express.Router {
     }
 
     const cfg = resolveConfiguredDevAuth();
-    if (cfg.envConfigured || cfg.email) {
+    if (cfg.envConfigured || cfg.envPartial || cfg.email) {
       res.status(403).json({
         code: "DEV_ALREADY_CONFIGURED",
         message: "تم إعداد حساب المطور مسبقاً ولا يمكن إعادة التهيئة من الواجهة.",
@@ -395,7 +674,7 @@ export function createDevConsoleRouter(): express.Router {
     }
 
     const email = String(req.body?.email || "").trim().toLowerCase();
-    const password = String(req.body?.password || "");
+    const password = String(req.body?.password || "").trim();
     if (!email || !email.includes("@")) {
       res.status(400).json({ message: "يرجى إدخال بريد إلكتروني صحيح للمطور." });
       return;
@@ -406,24 +685,37 @@ export function createDevConsoleRouter(): express.Router {
     }
 
     const store = getStore();
+    const nowIso = new Date().toISOString();
     const passwordHash = hashPasswordSync(password);
     store.devPortal.credentials = {
       email,
       passwordHash,
-      claimedAt: new Date().toISOString(),
+      claimedAt: nowIso,
     };
+    store.devPortal.credentialsUpdatedAt = nowIso;
 
-    const rawToken = generateSecureToken();
+    const sessionId = crypto.randomUUID();
     const csrfToken = generateSecureToken();
+    const iat = Date.now();
+    const exp = iat + DEV_SESSION_TTL_MS;
+    const rawToken = signDeveloperSessionToken({
+      v: 1,
+      aud: "DEVELOPER_PORTAL",
+      sid: sessionId,
+      email,
+      csrf: csrfToken,
+      iat,
+      exp,
+    });
     const session: DevPortalSessionRecord = {
-      id: crypto.randomUUID(),
+      id: sessionId,
       email,
       tokenHash: hashToken(rawToken),
       csrfToken,
       ipAddress: getClientIp(req),
       userAgent: String(req.headers["user-agent"] || "unknown").slice(0, 200),
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + DEV_SESSION_TTL_MS).toISOString(),
+      createdAt: new Date(iat).toISOString(),
+      expiresAt: new Date(exp).toISOString(),
       isRevoked: false,
     };
     store.devPortal.sessions.unshift(session);
@@ -435,12 +727,9 @@ export function createDevConsoleRouter(): express.Router {
       ipAddress: session.ipAddress,
       newValues: { event: "INITIAL_DEV_PORTAL_CLAIM", email },
     });
-    saveStore();
+    await saveStoreAndFlush();
 
-    res.setHeader(
-      "Set-Cookie",
-      buildCookieString(DEV_SESSION_COOKIE, rawToken, Math.floor(DEV_SESSION_TTL_MS / 1000), isHttpsRequest(req))
-    );
+    setDevAuthCookies(req, res, rawToken);
     res.status(201).json({
       authenticated: true,
       email,
@@ -451,18 +740,40 @@ export function createDevConsoleRouter(): express.Router {
     });
   });
 
-  router.post("/auth/login", (req, res) => {
+  router.post("/auth/login", async (req, res) => {
+    if (isPostgresConfigured()) {
+      await syncStoreFromPostgresIfStale().catch(() => {});
+    }
     const cfg = resolveConfiguredDevAuth();
+
+    if (cfg.envPartial) {
+      res.status(503).json({
+        code: "DEV_ENV_PARTIAL",
+        missingEnvVars: cfg.missingEnvVars,
+        message: buildMissingDevEnvMessage(cfg.missingEnvVars),
+      });
+      return;
+    }
+
     if (!cfg.email || !cfg.passwordHash) {
+      if (isProductionRuntime()) {
+        res.status(503).json({
+          code: "DEV_ENV_NOT_CONFIGURED",
+          missingEnvVars: cfg.missingEnvVars,
+          message: buildMissingDevEnvMessage(["DEVELOPER_EMAIL", "DEVELOPER_PASSWORD"]),
+        });
+        return;
+      }
       res.status(400).json({
         code: "DEV_SETUP_REQUIRED",
-        message: "لم يتم تهيئة حساب المطور بعد. استخدم نموذج التهيئة الأولية.",
+        missingEnvVars: cfg.missingEnvVars,
+        message: "لم يتم تهيئة حساب المطور بعد. استخدم نموذج التهيئة الأولية أو اضبط متغيرات البيئة DEVELOPER_EMAIL و DEVELOPER_PASSWORD.",
       });
       return;
     }
 
     const email = String(req.body?.email || "").trim().toLowerCase();
-    const password = String(req.body?.password || "");
+    const password = String(req.body?.password || "").trim();
     const ip = getClientIp(req);
 
     const limitCheck = devLoginLimiter.check(ip, email || "dev");
@@ -474,11 +785,19 @@ export function createDevConsoleRouter(): express.Router {
       return;
     }
 
-    const validEmail = email === cfg.email;
-    const validPass =
-      verifyPasswordSync(password, cfg.passwordHash) ||
-      verifySaltedSha256(password, cfg.passwordHash) ||
-      (cfg.envConfigured && verifyConstantTimeSecret(password, cfg.passwordHash));
+    if (!email || !password) {
+      res.status(400).json({
+        code: "DEV_CREDENTIALS_EMPTY",
+        message: "يرجى إدخال البريد الإلكتروني وكلمة المرور للمطور.",
+      });
+      return;
+    }
+
+    const validEmail = timingSafeStringEqual(email, cfg.email);
+    const validPass = verifyDevPasswordSecret(password, cfg.passwordHash, {
+      allowPlainSecret: cfg.allowPlainSecret,
+      allowHexSha256: cfg.allowHexSha256,
+    });
     if (!validEmail || !validPass) {
       const failState = devLoginLimiter.recordFailure(ip, email || "dev");
       if (failState.lockedNow) {
@@ -490,11 +809,13 @@ export function createDevConsoleRouter(): express.Router {
           ipAddress: ip,
           newValues: { failedAttempts: failState.attempts, lockedSeconds: failState.retryAfterSeconds },
         });
-        saveStore();
+        await saveStoreAndFlush();
       }
       res.status(401).json({
         code: "DEV_INVALID_CREDENTIALS",
-        message: "بيانات دخول المطور غير صحيحة.",
+        message: cfg.envConfigured
+          ? "بيانات دخول المطور غير صحيحة. تأكد من مطابقة البريد الإلكتروني وكلمة المرور مع القيم المضبوطة في متغيرات البيئة على الخادم."
+          : "بيانات دخول المطور غير صحيحة.",
       });
       return;
     }
@@ -502,20 +823,34 @@ export function createDevConsoleRouter(): express.Router {
     devLoginLimiter.recordSuccess(ip, email);
 
     const store = getStore();
-    const rawToken = generateSecureToken();
+    const sessionId = crypto.randomUUID();
     const csrfToken = generateSecureToken();
+    const iat = Date.now();
+    const exp = iat + DEV_SESSION_TTL_MS;
+    const rawToken = signDeveloperSessionToken({
+      v: 1,
+      aud: "DEVELOPER_PORTAL",
+      sid: sessionId,
+      email: cfg.email,
+      csrf: csrfToken,
+      iat,
+      exp,
+    });
     const session: DevPortalSessionRecord = {
-      id: crypto.randomUUID(),
-      email,
+      id: sessionId,
+      email: cfg.email,
       tokenHash: hashToken(rawToken),
       csrfToken,
       ipAddress: ip,
       userAgent: String(req.headers["user-agent"] || "unknown").slice(0, 200),
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + DEV_SESSION_TTL_MS).toISOString(),
+      createdAt: new Date(iat).toISOString(),
+      expiresAt: new Date(exp).toISOString(),
       isRevoked: false,
     };
-    store.devPortal.sessions = [session, ...store.devPortal.sessions.filter((s) => !s.isRevoked).slice(0, 14)];
+    store.devPortal.sessions = [
+      session,
+      ...(store.devPortal.sessions || []).filter((s) => !s.isRevoked).slice(0, 14),
+    ];
 
     appendAuditLog({
       actorUserId: null,
@@ -523,28 +858,34 @@ export function createDevConsoleRouter(): express.Router {
       entityName: "VendorControls",
       entityId: session.id,
       ipAddress: ip,
-      newValues: { email },
+      newValues: { email: cfg.email, authSource: cfg.source },
     });
-    saveStore();
+    await saveStoreAndFlush();
 
-    res.setHeader(
-      "Set-Cookie",
-      buildCookieString(DEV_SESSION_COOKIE, rawToken, Math.floor(DEV_SESSION_TTL_MS / 1000), isHttpsRequest(req))
-    );
+    setDevAuthCookies(req, res, rawToken);
     res.json({
       authenticated: true,
-      email,
+      email: cfg.email,
       csrfToken,
       devToken: rawToken,
     });
   });
 
-  router.post("/auth/logout", requireDevAuth, (req: DevAuthenticatedRequest, res) => {
+  router.post("/auth/logout", requireDevAuth, async (req: DevAuthenticatedRequest, res) => {
     if (req.devSession) {
-      req.devSession.isRevoked = true;
-      saveStore();
+      const store = getStore();
+      const target = (store.devPortal.sessions || []).find((s) => s.id === req.devSession!.id);
+      if (target) {
+        target.isRevoked = true;
+      } else {
+        store.devPortal.sessions = [
+          { ...req.devSession, isRevoked: true },
+          ...(store.devPortal.sessions || []).slice(0, 14),
+        ];
+      }
+      await saveStoreAndFlush();
     }
-    res.setHeader("Set-Cookie", buildCookieString(DEV_SESSION_COOKIE, "", 0, isHttpsRequest(req)));
+    clearDevAuthCookies(req, res);
     res.json({ success: true });
   });
 

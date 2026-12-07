@@ -5,6 +5,8 @@ import { devApiRequest, DevApiError, setDevAuthCredentials } from "../core/secur
 interface DevAuthScreenProps {
   needsInitialSetup: boolean;
   envConfigured: boolean;
+  envMissingInProduction?: boolean;
+  missingEnvVars?: string[];
   totpEnabled?: boolean;
   masterRecoveryConfigured?: boolean;
   onAuthenticated: (email: string, envHashHelper?: string) => void;
@@ -13,6 +15,8 @@ interface DevAuthScreenProps {
 export function DevAuthScreen({
   needsInitialSetup,
   envConfigured,
+  envMissingInProduction = false,
+  missingEnvVars = [],
   totpEnabled = false,
   masterRecoveryConfigured = false,
   onAuthenticated,
@@ -41,7 +45,11 @@ export function DevAuthScreen({
     e.preventDefault();
     setError(null);
 
-    if (needsInitialSetup && password !== confirmPassword) {
+    const normalizedEmail = email.trim().toLowerCase();
+    const trimmedPassword = password.trim();
+    const trimmedConfirm = confirmPassword.trim();
+
+    if (needsInitialSetup && trimmedPassword !== trimmedConfirm) {
       setError("تأكيد كلمة المرور غير متطابق.");
       return;
     }
@@ -57,7 +65,7 @@ export function DevAuthScreen({
         envHashHelper?: string;
       }>(endpoint, {
         method: "POST",
-        body: { email: email.trim(), password },
+        body: { email: normalizedEmail, password: trimmedPassword },
       });
 
       setDevAuthCredentials(res.csrfToken, res.devToken);
@@ -78,7 +86,12 @@ export function DevAuthScreen({
     setError(null);
     setRecoverySuccess(null);
 
-    if (newPassword !== confirmNewPassword) {
+    const normalizedEmail = email.trim().toLowerCase();
+    const trimmedRecoveryKey = masterRecoveryKey.trim();
+    const trimmedNewPassword = newPassword.trim();
+    const trimmedConfirmNew = confirmNewPassword.trim();
+
+    if (trimmedNewPassword !== trimmedConfirmNew) {
       setError("كلمتا المرور الجديدتان غير متطابقتين.");
       return;
     }
@@ -97,11 +110,11 @@ export function DevAuthScreen({
       }>("/auth/forgot-password", {
         method: "POST",
         body: {
-          email: email.trim(),
-          masterRecoveryKey: masterRecoveryKey.trim(),
+          email: normalizedEmail,
+          masterRecoveryKey: trimmedRecoveryKey,
           totpCode: totpCode.trim(),
-          newPassword,
-          confirmPassword: confirmNewPassword,
+          newPassword: trimmedNewPassword,
+          confirmPassword: trimmedConfirmNew,
         },
       });
       setRecoverySuccess({
@@ -151,14 +164,14 @@ export function DevAuthScreen({
               <ShieldAlert className="w-4 h-4 text-[#167D83] shrink-0 mt-0.5" />
               <div>
                 تتطلب إعادة تعيين كلمة مرور المطور{" "}
-                <strong>مفتاح الاسترداد الرئيسي السيرفري (DEV_MASTER_RECOVERY_KEY)</strong>
+                <strong>مفتاح الاسترداد السيرفري (DEVELOPER_RECOVERY_KEY)</strong>
                 {totpEnabled ? " بالإضافة إلى رمز التحقق الثنائي (TOTP 6 أرقام) من تطبيق المصادقة." : "."}
               </div>
             </div>
 
             {!masterRecoveryConfigured && (
               <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">
-                ملاحظة: لم يتم ضبط <span dir="ltr" className="font-mono font-semibold">DEV_MASTER_RECOVERY_KEY</span> بعد. اضبطه في متغيرات البيئة أو من تبويب الأمان والخزنة.
+                ملاحظة: لم يتم ضبط <span dir="ltr" className="font-mono font-semibold">DEVELOPER_RECOVERY_KEY</span> بعد. اضبطه في متغيرات البيئة (Vercel) أو من تبويب الأمان والخزنة.
               </div>
             )}
 
@@ -210,7 +223,7 @@ export function DevAuthScreen({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                مفتاح الاسترداد الرئيسي (DEV_MASTER_RECOVERY_KEY)
+                مفتاح استرداد المطور (DEVELOPER_RECOVERY_KEY)
               </label>
               <input
                 type="password"
@@ -304,14 +317,28 @@ export function DevAuthScreen({
               <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed">
                 <p className="font-semibold mb-1">إعداد حساب المطور لبيئة المعاينة</p>
                 <p>
-                  متغيرات البيئة <span dir="ltr" className="font-mono font-semibold">DEV_PORTAL_EMAIL</span> و
-                  <span dir="ltr" className="font-mono font-semibold"> DEV_PORTAL_PASSWORD_HASH</span> غير مضبوطة بعد.
-                  أنشئ بيانات دخول المطور الآن لتأمين البوابة فوراً بتشفير SHA-256 مملّح، ثم انقل التجزئة إلى متغيرات البيئة قبل النشر.
+                  متغيرات البيئة <span dir="ltr" className="font-mono font-semibold">DEVELOPER_EMAIL</span> و
+                  <span dir="ltr" className="font-mono font-semibold"> DEVELOPER_PASSWORD</span> غير مضبوطة بعد.
+                  أنشئ بيانات دخول المطور الآن لتأمين البوابة فوراً، ثم انقلها إلى متغيرات البيئة قبل النشر.
                 </p>
               </div>
             )}
 
-            {!needsInitialSetup && envConfigured && (
+            {!needsInitialSetup && envMissingInProduction && (
+              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-xs leading-relaxed space-y-1">
+                <p className="font-bold">تنبيه إعدادات الخادم (Vercel Environment Variables):</p>
+                <p>
+                  بعض متغيرات دخول المطور مفقودة على الخادم:{" "}
+                  <span dir="ltr" className="font-mono font-semibold">
+                    {(missingEnvVars.length > 0 ? missingEnvVars : ["DEVELOPER_EMAIL", "DEVELOPER_PASSWORD"]).join(", ")}
+                  </span>
+                  . أضفها في إعدادات البيئة ثم أعد النشر، أو استخدم{" "}
+                  <strong>نسيت كلمة مرور المطور؟</strong> إذا كان مفتاح الاسترداد مفعلاً.
+                </p>
+              </div>
+            )}
+
+            {!needsInitialSetup && !envMissingInProduction && envConfigured && (
               <div className="flex items-center gap-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
                 <ShieldCheck className="w-4 h-4 shrink-0" />
                 <span>التوثيق مفعّل عبر متغيرات البيئة المحمية على الخادم</span>

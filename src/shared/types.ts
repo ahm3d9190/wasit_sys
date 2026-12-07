@@ -2123,6 +2123,12 @@ export interface DevVaultStatusResponse {
 
 export interface DevPortalState {
   credentials: DevPortalCredentialsRecord | null;
+  credentialsUpdatedAt?: string | null;
+  recoveryOverride?: {
+    email: string;
+    envSecretFingerprint: string;
+    updatedAt: string;
+  } | null;
   sessions: DevPortalSessionRecord[];
   license: LicenseState;
   featureFlags: VendorFeatureFlags;

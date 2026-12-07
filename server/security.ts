@@ -329,6 +329,77 @@ export function verifySignedSessionToken(rawToken: string): SignedSessionPayload
   }
 }
 
+// ---------------------------------------------------------------------------
+// Isolated Stateless HMAC-SHA256 Developer Portal Tokens (wdv1)
+// Completely segregated from office staff/owner tokens (wsk1).
+// ---------------------------------------------------------------------------
+const DEV_SIGNED_TOKEN_PREFIX = "wdv1";
+
+export interface SignedDeveloperSessionPayload {
+  v: 1;
+  aud: "DEVELOPER_PORTAL";
+  sid: string;
+  email: string;
+  csrf: string;
+  iat: number;
+  exp: number;
+}
+
+export function signDeveloperSessionToken(payload: SignedDeveloperSessionPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const signingInput = `${DEV_SIGNED_TOKEN_PREFIX}.${encoded}`;
+  const sig = crypto
+    .createHmac("sha256", resolveSessionSigningSecret())
+    .update(signingInput, "utf8")
+    .digest("base64url");
+  return `${signingInput}.${sig}`;
+}
+
+export function verifySignedDeveloperSessionToken(rawToken: string): SignedDeveloperSessionPayload | null {
+  if (!rawToken || typeof rawToken !== "string") return null;
+  const parts = rawToken.trim().split(".");
+  if (parts.length !== 3 || parts[0] !== DEV_SIGNED_TOKEN_PREFIX) return null;
+  const [, encoded, providedSig] = parts;
+  if (!encoded || !providedSig) return null;
+  try {
+    const signingInput = `${DEV_SIGNED_TOKEN_PREFIX}.${encoded}`;
+    const expectedSig = crypto
+      .createHmac("sha256", resolveSessionSigningSecret())
+      .update(signingInput, "utf8")
+      .digest("base64url");
+    const providedBuf = Buffer.from(providedSig, "utf8");
+    const expectedBuf = Buffer.from(expectedSig, "utf8");
+    if (providedBuf.length !== expectedBuf.length) return null;
+    if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return null;
+
+    const decoded = JSON.parse(
+      Buffer.from(encoded, "base64url").toString("utf8")
+    ) as Partial<SignedDeveloperSessionPayload>;
+    if (
+      decoded.v !== 1 ||
+      decoded.aud !== "DEVELOPER_PORTAL" ||
+      typeof decoded.sid !== "string" ||
+      !decoded.sid ||
+      typeof decoded.email !== "string" ||
+      !decoded.email ||
+      typeof decoded.csrf !== "string" ||
+      !decoded.csrf ||
+      typeof decoded.iat !== "number" ||
+      !Number.isFinite(decoded.iat) ||
+      typeof decoded.exp !== "number" ||
+      !Number.isFinite(decoded.exp)
+    ) {
+      return null;
+    }
+    if (Date.now() > decoded.exp) {
+      return null;
+    }
+    return decoded as SignedDeveloperSessionPayload;
+  } catch {
+    return null;
+  }
+}
+
 export function encryptSensitiveField(plaintext: string): string {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv("aes-256-gcm", RUNTIME_ENC_KEY, iv);
@@ -411,6 +482,8 @@ export function assertSafeNotificationPayload(text: string): void {
 // ---------------------------------------------------------------------------
 export const SESSION_COOKIE_NAME = "esnad2_session_token";
 export const CSRF_COOKIE_NAME = "esnad2_csrf_token";
+export const DEV_SESSION_COOKIE_NAME = "developer_session";
+export const LEGACY_DEV_SESSION_COOKIE_NAME = "wasit_dev_session";
 export const SESSION_IDLE_MS = 30 * 60 * 1000; // 30 minutes
 export const SESSION_ABSOLUTE_MS = 12 * 60 * 60 * 1000; // 12 hours
 

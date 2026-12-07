@@ -63,6 +63,8 @@ export function DevConsoleApp() {
     email: string | null;
     needsInitialSetup: boolean;
     envConfigured: boolean;
+    envMissingInProduction: boolean;
+    missingEnvVars: string[];
     totpEnabled: boolean;
     masterRecoveryConfigured: boolean;
   }>({
@@ -71,6 +73,8 @@ export function DevConsoleApp() {
     email: null,
     needsInitialSetup: false,
     envConfigured: false,
+    envMissingInProduction: false,
+    missingEnvVars: [],
     totpEnabled: false,
     masterRecoveryConfigured: false,
   });
@@ -98,6 +102,8 @@ export function DevConsoleApp() {
         csrfToken: string | null;
         needsInitialSetup: boolean;
         envConfigured: boolean;
+        envMissingInProduction?: boolean;
+        missingEnvVars?: string[];
         totpEnabled?: boolean;
         masterRecoveryConfigured?: boolean;
       }>("/auth/status");
@@ -110,6 +116,8 @@ export function DevConsoleApp() {
         email: res.email,
         needsInitialSetup: res.needsInitialSetup,
         envConfigured: res.envConfigured,
+        envMissingInProduction: Boolean(res.envMissingInProduction),
+        missingEnvVars: Array.isArray(res.missingEnvVars) ? res.missingEnvVars : [],
         totpEnabled: Boolean(res.totpEnabled),
         masterRecoveryConfigured: Boolean(res.masterRecoveryConfigured),
       });
@@ -179,6 +187,8 @@ export function DevConsoleApp() {
       <DevAuthScreen
         needsInitialSetup={authStatus.needsInitialSetup}
         envConfigured={authStatus.envConfigured}
+        envMissingInProduction={authStatus.envMissingInProduction}
+        missingEnvVars={authStatus.missingEnvVars}
         totpEnabled={authStatus.totpEnabled}
         masterRecoveryConfigured={authStatus.masterRecoveryConfigured}
         onAuthenticated={(email, envHashHelper) => {

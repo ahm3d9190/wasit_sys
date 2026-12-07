@@ -148,7 +148,7 @@ export function applyStrictCorsPolicy(req: Request, res: Response, next: NextFun
     res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Content-Type, Authorization, X-CSRF-Token, Idempotency-Key, X-Client-Timestamp, X-Offline-Queued"
+      "Content-Type, Authorization, X-CSRF-Token, X-Dev-CSRF-Token, X-Dev-Session, Idempotency-Key, X-Client-Timestamp, X-Offline-Queued"
     );
     if (req.method === "OPTIONS") {
       res.status(204).end();
@@ -235,8 +235,9 @@ export function verifySameOriginRequest(req: Request): boolean {
   if (!host) return false;
   if (!origin) return false;
   try {
-    const originHost = new URL(origin).host;
-    return originHost === host.split(",")[0].trim();
+    const originHost = new URL(origin).host.toLowerCase();
+    const expectedHost = host.split(",")[0].trim().toLowerCase();
+    return Boolean(expectedHost && originHost === expectedHost);
   } catch {
     return false;
   }

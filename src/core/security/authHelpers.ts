@@ -55,6 +55,7 @@ export async function devApiRequest<T>(
     method,
     headers,
     credentials: "include",
+    cache: "no-store",
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
