@@ -1,0 +1,28 @@
+{
+  "name": "وسيط التعاون للاستقدام | WASIT ERP",
+  "short_name": "وسيط التعاون",
+  "description": "نظام إدارة عمليات الاستقدام المتكامل — وسيط التعاون للاستقدام",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F8FAFC",
+  "theme_color": "#0F766E",
+  "icons": [
+    {
+      "src": "/brand/wasit/wasit-ai-icon.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/brand/wasit/wasit-logo-light.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
+
