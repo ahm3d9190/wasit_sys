@@ -201,6 +201,7 @@ import {
   recordEntityActivity,
   moveToRecycleBin,
 } from "../helpers/domainHelpers.ts";
+import { dispatchEventNotification } from "../services/webPushService.ts";
 import { sendWhatsAppMessage } from "../whatsapp/whatsappManager.ts";
 
 function purgeExpiredRejectedQrCandidates(store: ReturnType<typeof getStore>): number {
@@ -507,22 +508,22 @@ export function registerCandidateRoutes(router: express.Router): void {
         fileName: z.string().trim().min(2).max(200),
         mimeType: z.string().trim().min(3).max(160),
         contentBase64: z.string().min(4),
-        fullName: z.string().trim().min(2).max(200).optional(),
-        nationality: z.string().trim().min(2).max(120).optional(),
-        profession: z.string().trim().min(2).max(120).optional(),
-        dateOfBirth: z.string().min(8).optional(),
-        religion: z.string().trim().min(2).max(80).optional(),
-        passportNumber: z.string().trim().min(4).max(30).optional(),
-        experienceYears: z.number().min(0).max(40).optional(),
-        gccExperience: z.boolean().optional(),
-        hasVideo: z.boolean().optional(),
+        fullName: z.string().trim().max(200).nullable().optional(),
+        nationality: z.string().trim().max(120).nullable().optional(),
+        profession: z.string().trim().max(120).nullable().optional(),
+        dateOfBirth: z.string().trim().max(32).nullable().optional(),
+        religion: z.string().trim().max(80).nullable().optional(),
+        passportNumber: z.string().trim().max(30).nullable().optional(),
+        experienceYears: z.number().min(0).max(40).nullable().optional(),
+        gccExperience: z.boolean().nullable().optional(),
+        hasVideo: z.boolean().nullable().optional(),
         skills: z.array(z.string()).optional(),
-        expectedSalarySar: z.number().min(500).max(25000).optional(),
+        expectedSalarySar: z.number().min(0).max(25000).nullable().optional(),
         heightCm: z.number().min(100).max(230).nullable().optional(),
         weightKg: z.number().min(30).max(180).nullable().optional(),
-        cvSource: z.string().trim().min(2).max(120).optional(),
-        cvMarkdown: z.string().max(40000).optional(),
-        medicalStatus: z.enum(["PENDING", "FIT", "UNFIT"]).optional(),
+        cvSource: z.string().trim().max(120).nullable().optional(),
+        cvMarkdown: z.string().max(40000).nullable().optional(),
+        medicalStatus: z.enum(["PENDING", "FIT", "UNFIT"]).nullable().optional(),
         driveFileId: z.string().trim().max(200).nullable().optional(),
         driveWebViewLink: z.string().trim().max(500).nullable().optional(),
         driveAccountEmail: z.string().trim().max(200).nullable().optional(),
@@ -548,35 +549,50 @@ export function registerCandidateRoutes(router: express.Router): void {
         contentBase64: d.contentBase64,
       });
 
-      const fullName = d.fullName || extracted.fullName;
-      const nationality = d.nationality || extracted.nationality;
+      const fullName =
+        (d.fullName && d.fullName.trim()) ||
+        extracted.fullName ||
+        d.fileName.replace(/\.[^.]+$/, "").trim();
+      const nationality = (d.nationality && d.nationality.trim()) || extracted.nationality || "";
       const countryScope = getEffectiveCountryScope(req.auth!);
-      if (countryScope && !matchesCountryScope(nationality, countryScope)) {
+      if (countryScope && nationality && !matchesCountryScope(nationality, countryScope)) {
         throw new AuthorizationError(
           `لا يُسمح برفع سيرة ذاتية لجنسية (${nationality}) خارج نطاق بلدك المخصص (${countryScope})`
         );
       }
 
-      const profession = d.profession || extracted.profession;
-      const dateOfBirth = d.dateOfBirth || extracted.dateOfBirth;
-      const religion = d.religion || extracted.religion;
-      const passportNumber =
-        d.passportNumber || extracted.passportNumber || `AUTO-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
-      const experienceYears = d.experienceYears ?? extracted.experienceYears;
-      const gccExperience = d.gccExperience ?? extracted.gccExperience;
-      const hasVideo = d.hasVideo ?? extracted.hasVideo ?? false;
+      const profession = (d.profession && d.profession.trim()) || extracted.profession || "";
+      const dateOfBirth = (d.dateOfBirth && d.dateOfBirth.trim()) || extracted.dateOfBirth || "";
+      const religion = (d.religion && d.religion.trim()) || extracted.religion || "";
+      const passportNumber = (d.passportNumber && d.passportNumber.trim()) || extracted.passportNumber || "";
+      const experienceYears =
+        d.experienceYears !== undefined && d.experienceYears !== null
+          ? d.experienceYears
+          : (extracted.experienceYears ?? 0);
+      const gccExperience =
+        d.gccExperience !== undefined && d.gccExperience !== null
+          ? d.gccExperience
+          : Boolean(extracted.gccExperience);
+      const hasVideo =
+        d.hasVideo !== undefined && d.hasVideo !== null
+          ? d.hasVideo
+          : Boolean(extracted.hasVideo);
       const skills = d.skills && d.skills.length > 0 ? d.skills : extracted.skills;
-      const expectedSalarySar = d.expectedSalarySar ?? extracted.expectedSalarySar;
-      const cvSource = d.cvSource || extracted.cvSource || "رفع سيرة ذاتية";
-      const medicalStatus = d.medicalStatus || extracted.medicalStatus || "PENDING";
+      const expectedSalarySar =
+        d.expectedSalarySar !== undefined && d.expectedSalarySar !== null
+          ? d.expectedSalarySar
+          : (extracted.expectedSalarySar ?? 0);
+      const cvSource = (d.cvSource && d.cvSource.trim()) || "رفع سيرة ذاتية";
+      const medicalStatus: "FIT" | "PENDING" | "UNFIT" | null =
+        d.medicalStatus !== undefined ? d.medicalStatus : extracted.medicalStatus;
 
       const store = getStore();
       const dup = findDuplicateCandidate(store, {
         contentSha256: extracted.contentSha256,
-        passportNumber,
+        passportNumber: passportNumber || null,
         fullName,
-        dateOfBirth,
-        nationality,
+        dateOfBirth: dateOfBirth || null,
+        nationality: nationality || null,
       });
       if (dup) {
         throw new ConcurrencyConflictError(
@@ -610,24 +626,24 @@ export function registerCandidateRoutes(router: express.Router): void {
       };
       store.documents.unshift({ ...doc, contentBase64: d.contentBase64 });
 
-      const age = computeAgeFromDob(dateOfBirth);
+      const age = dateOfBirth ? computeAgeFromDob(dateOfBirth) : (extracted.age ?? 0);
       const cvMarkdown =
         d.cvMarkdown?.trim() ||
-        extracted.markdownContent ||
+        extracted.markdown ||
         buildStructuredCvMarkdown({
           fullName,
-          profession,
-          nationality,
-          religion,
-          dateOfBirth,
-          age,
-          experienceYears,
-          gccExperience,
-          expectedSalarySar,
+          profession: profession || null,
+          nationality: nationality || null,
+          religion: religion || null,
+          dateOfBirth: dateOfBirth || null,
+          age: age || null,
+          experienceYears: d.experienceYears ?? extracted.experienceYears,
+          gccExperience: d.gccExperience ?? extracted.gccExperience,
+          expectedSalarySar: d.expectedSalarySar ?? extracted.expectedSalarySar,
           heightCm: d.heightCm !== undefined ? d.heightCm : extracted.heightCm,
           weightKg: d.weightKg !== undefined ? d.weightKg : extracted.weightKg,
           medicalStatus,
-          hasVideo,
+          hasVideo: d.hasVideo ?? extracted.hasVideo,
           skills,
           fileName: cleanFileName,
         });
@@ -717,9 +733,24 @@ export function registerCandidateRoutes(router: express.Router): void {
           fileName: doc.fileName,
           driveArchived: Boolean(doc.driveFileId),
           markdownParsed: Boolean(cvMarkdown),
+          extractedFields: extracted.extractedFields,
+          experienceSource: extracted.experienceSource,
+          experienceCalculationNote: extracted.experienceCalculationNote || null,
         },
       });
       saveStore();
+      void dispatchEventNotification({
+        eventKey: "CV_PARSED",
+        titleAr: "اكتمل تفريغ سيرة ذاتية للمراجعة",
+        titleEn: "CV Parsed for Review",
+        bodyAr: `تم استخراج ${extracted.extractedFields.length} حقول صريحة للمرشح (${cand.code}) بانتظار المراجعة اليدوية.`,
+        bodyEn: `Extracted ${extracted.extractedFields.length} explicit fields for candidate (${cand.code}). Ready for manual review.`,
+        excludeUserId: req.auth!.userId,
+        countryScope: cand.nationality,
+        deepLinkUrl: `/?section=candidates&highlight=${encodeURIComponent(cand.code)}`,
+        sourceKey: `cv-parsed-${cand.id}`,
+        highlight: cand.code,
+      });
       res.status(201).json({ candidate: sanitizeCandidate(cand), document: doc });
     } catch (err) {
       next(err);
@@ -729,21 +760,21 @@ export function registerCandidateRoutes(router: express.Router): void {
   router.post("/candidates", requireAuth, async (req, res, next) => {
     try {
       const schema = z.object({
-        fullName: z.string().trim().min(3),
-        nationality: z.string().trim().min(2),
-        profession: z.string().trim().min(2),
-        dateOfBirth: z.string().min(8),
-        religion: z.string().trim().min(2),
-        passportNumber: z.string().trim().min(5).max(30),
-        experienceYears: z.number().min(0).max(40),
-        gccExperience: z.boolean(),
+        fullName: z.string().trim().min(2),
+        nationality: z.string().trim().max(120).optional().default(""),
+        profession: z.string().trim().max(120).optional().default(""),
+        dateOfBirth: z.string().trim().max(32).optional().default(""),
+        religion: z.string().trim().max(80).optional().default(""),
+        passportNumber: z.string().trim().max(30).optional().default(""),
+        experienceYears: z.number().min(0).max(40).nullable().optional(),
+        gccExperience: z.boolean().optional().default(false),
         skills: z.array(z.string()).default([]),
-        expectedSalarySar: z.number().min(500).max(25000),
+        expectedSalarySar: z.number().min(0).max(25000).nullable().optional(),
         heightCm: z.number().nullable().optional(),
         weightKg: z.number().nullable().optional(),
-        cvSource: z.string().trim().min(2),
+        cvSource: z.string().trim().max(120).optional().default(""),
         hasVideo: z.boolean().default(false),
-        medicalStatus: z.enum(["PENDING", "FIT", "UNFIT"]).optional(),
+        medicalStatus: z.enum(["PENDING", "FIT", "UNFIT"]).nullable().optional(),
         cvMarkdown: z.string().max(40000).optional(),
         cvFile: cvAttachmentSchema.nullable().optional(),
       });
@@ -756,7 +787,7 @@ export function registerCandidateRoutes(router: express.Router): void {
       }
 
       const countryScope = getEffectiveCountryScope(req.auth!);
-      if (countryScope && !matchesCountryScope(parsed.data.nationality, countryScope)) {
+      if (countryScope && parsed.data.nationality && !matchesCountryScope(parsed.data.nationality, countryScope)) {
         throw new AuthorizationError(
           `لا يُسمح بإضافة مرشح لجنسية (${parsed.data.nationality}) خارج نطاق بلدك المخصص (${countryScope})`
         );
@@ -829,22 +860,22 @@ export function registerCandidateRoutes(router: express.Router): void {
         });
       }
 
-      const age = computeAgeFromDob(parsed.data.dateOfBirth);
+      const age = parsed.data.dateOfBirth ? computeAgeFromDob(parsed.data.dateOfBirth) : 0;
       const cvMarkdown =
         parsed.data.cvMarkdown?.trim() ||
         buildStructuredCvMarkdown({
           fullName: parsed.data.fullName,
-          profession: parsed.data.profession,
-          nationality: parsed.data.nationality,
-          religion: parsed.data.religion,
-          dateOfBirth: parsed.data.dateOfBirth,
-          age,
-          experienceYears: parsed.data.experienceYears,
+          profession: parsed.data.profession || null,
+          nationality: parsed.data.nationality || null,
+          religion: parsed.data.religion || null,
+          dateOfBirth: parsed.data.dateOfBirth || null,
+          age: age || null,
+          experienceYears: parsed.data.experienceYears ?? null,
           gccExperience: parsed.data.gccExperience,
-          expectedSalarySar: parsed.data.expectedSalarySar,
+          expectedSalarySar: parsed.data.expectedSalarySar ?? null,
           heightCm: parsed.data.heightCm ?? null,
           weightKg: parsed.data.weightKg ?? null,
-          medicalStatus: parsed.data.medicalStatus || "PENDING",
+          medicalStatus: parsed.data.medicalStatus ?? null,
           hasVideo: parsed.data.hasVideo,
           skills: parsed.data.skills,
           fileName: uploadedDoc?.fileName || null,
@@ -863,17 +894,17 @@ export function registerCandidateRoutes(router: express.Router): void {
         religion: parsed.data.religion,
         passportMasked: maskPassportNumber(parsed.data.passportNumber),
         encryptedPassport: encryptSensitiveField(parsed.data.passportNumber),
-        experienceYears: parsed.data.experienceYears,
+        experienceYears: parsed.data.experienceYears ?? 0,
         gccExperience: parsed.data.gccExperience,
         skills: parsed.data.skills,
-        expectedSalarySar: parsed.data.expectedSalarySar,
+        expectedSalarySar: parsed.data.expectedSalarySar ?? 0,
         heightCm: parsed.data.heightCm ?? null,
         weightKg: parsed.data.weightKg ?? null,
         cvSource: parsed.data.cvSource,
         hasVideo: parsed.data.hasVideo,
         internalInterviewScore: null,
         internalInterviewNotes: null,
-        medicalStatus: parsed.data.medicalStatus || "PENDING",
+        medicalStatus: parsed.data.medicalStatus ?? null,
         status: "UNDER_REVIEW" as const,
         pipelineStage: "RAW_FILES" as const,
         intakeSource: isDelegateManual ? ("DELEGATE_UPLOAD" as const) : ("MANUAL" as const),
@@ -932,22 +963,22 @@ export function registerCandidateRoutes(router: express.Router): void {
       assertPerm(req.auth!, ["candidates:manage"]);
       const schema = z.object({
         fullName: z.string().trim().min(2).max(200).optional(),
-        nationality: z.string().trim().min(2).max(120).optional(),
-        profession: z.string().trim().min(2).max(120).optional(),
-        dateOfBirth: z.string().min(8).optional(),
-        religion: z.string().trim().min(2).max(80).optional(),
+        nationality: z.string().trim().max(120).optional(),
+        profession: z.string().trim().max(120).optional(),
+        dateOfBirth: z.string().trim().max(32).optional(),
+        religion: z.string().trim().max(80).optional(),
         passportNumber: z.string().trim().min(5).max(30).optional(),
         experienceYears: z.number().min(0).max(40).optional(),
         gccExperience: z.boolean().optional(),
         skills: z.array(z.string()).optional(),
-        expectedSalarySar: z.number().min(500).max(25000).optional(),
+        expectedSalarySar: z.number().min(0).max(25000).optional(),
         heightCm: z.number().min(100).max(230).nullable().optional(),
         weightKg: z.number().min(30).max(180).nullable().optional(),
-        cvSource: z.string().trim().min(2).max(120).optional(),
+        cvSource: z.string().trim().max(120).optional(),
         cvMarkdown: z.string().max(40000).optional(),
         isHidden: z.boolean().optional(),
         hasVideo: z.boolean().optional(),
-        medicalStatus: z.enum(["PENDING", "FIT", "UNFIT"]).optional(),
+        medicalStatus: z.enum(["PENDING", "FIT", "UNFIT"]).nullable().optional(),
         status: z
           .enum(["UNDER_REVIEW", "AVAILABLE_FOR_MATCHING", "REJECTED_INTERNALLY", "WITHDRAWN"])
           .optional(),
@@ -1006,7 +1037,7 @@ export function registerCandidateRoutes(router: express.Router): void {
         nationality: cand.nationality,
         profession: cand.profession,
         expectedSalarySar: cand.expectedSalarySar,
-        medicalStatus: cand.medicalStatus || "PENDING",
+        medicalStatus: cand.medicalStatus ?? null,
         status: cand.status,
         isHidden: Boolean(cand.isHidden),
       };
@@ -1149,6 +1180,20 @@ export function registerCandidateRoutes(router: express.Router): void {
         },
       });
       saveStore();
+      if (oldValues.status !== cand.status || oldValues.medicalStatus !== cand.medicalStatus) {
+        void dispatchEventNotification({
+          eventKey: "CANDIDATE_STATUS_CHANGE",
+          titleAr: `تحديث حالة مرشح (${cand.code})`,
+          titleEn: `Candidate Status Updated (${cand.code})`,
+          bodyAr: `تم تغيير حالة الملف ${cand.code} (${cand.status}${cand.medicalStatus ? ` • طبي: ${cand.medicalStatus}` : ""}).`,
+          bodyEn: `Candidate ${cand.code} updated to ${cand.status}${cand.medicalStatus ? ` • Medical: ${cand.medicalStatus}` : ""}.`,
+          excludeUserId: req.auth!.userId,
+          countryScope: cand.nationality,
+          deepLinkUrl: `/?section=candidates&highlight=${encodeURIComponent(cand.code)}`,
+          sourceKey: `cand-status-${cand.id}-${cand.status}-${cand.medicalStatus || "none"}-${cand.updatedAt}`,
+          highlight: cand.code,
+        });
+      }
       res.json({ candidate: sanitizeCandidate(cand) });
     } catch (err) {
       next(err);

@@ -196,6 +196,7 @@ import {
   readOptionalDeleteReason,
   moveToRecycleBin,
 } from "../helpers/domainHelpers.ts";
+import { dispatchEventNotification } from "../services/webPushService.ts";
 import { isPostgresConfigured } from "../db/postgresPool.ts";
 import {
   pollNotificationsFromPostgres,
@@ -908,6 +909,20 @@ export function registerNotificationRoutes(router: express.Router): void {
           countryScope: reminder.countryScope,
           actionTarget: { section: "notifications", tab: "reminders", highlight: reminder.id },
         });
+        if (reminder.priority === "URGENT" || reminder.priority === "IMPORTANT") {
+          void dispatchEventNotification({
+            eventKey: "URGENT_ASSIGNMENT",
+            explicitUserIds: [assignedToUserId],
+            titleAr: `مهمة/تذكير عاجل مسند إليك`,
+            titleEn: `Urgent Assignment`,
+            bodyAr: `${req.auth!.user.fullName} أسند إليك تذكيراً بأولوية ${reminder.priority === "URGENT" ? "عاجلة" : "مهمة"}.`,
+            bodyEn: `${req.auth!.user.fullName} assigned you an urgent reminder.`,
+            deepLinkUrl: `/?section=notifications&tab=reminders&highlight=${encodeURIComponent(reminder.id)}`,
+            sourceKey: `urgent-reminder-${reminder.id}`,
+            highlight: reminder.id,
+            priorityOverride: reminder.priority === "URGENT" ? "URGENT" : "HIGH",
+          });
+        }
       }
 
       appendAuditLog({

@@ -668,6 +668,46 @@ function AppShell() {
     return () => window.removeEventListener("popstate", onPopState);
   }, [visibility, addToast, t]);
 
+  // Handle Service Worker Web Push click navigation & subscription rotation
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; url?: string } | null;
+      if (!data?.type) return;
+      if (data.type === "WASIT_PUSH_RESUBSCRIBE") {
+        void import("./lib/webPushClient.ts").then((m) => m.resyncGrantedPushSubscriptionSilently());
+        return;
+      }
+      if (data.type === "WASIT_PUSH_NAVIGATE" && typeof data.url === "string") {
+        try {
+          const parsed = new URL(data.url, window.location.origin);
+          if (parsed.origin !== window.location.origin) return;
+          const nextUrl = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+          window.history.pushState(null, "", nextUrl);
+          const next = resolveSectionFromUrl() || "notifications";
+          if (visibility && !canAccessSection(visibility, next)) {
+            return;
+          }
+          setActiveSection(next);
+          const highlight = parsed.searchParams.get("highlight");
+          const tabParam = parsed.searchParams.get("tab");
+          setActiveNavFilter(
+            highlight || tabParam
+              ? {
+                  highlight: highlight || undefined,
+                  tab: tabParam || undefined,
+                }
+              : null
+          );
+        } catch {
+          // ignore malformed push URLs
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onSwMessage);
+  }, [visibility]);
+
   useEffect(() => {
     if (!activeNavFilter?.highlight) return;
     const timer = window.setTimeout(() => {

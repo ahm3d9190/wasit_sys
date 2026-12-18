@@ -801,7 +801,7 @@ function toCandidateCard(c: ReturnType<typeof sanitizeCandidate>): AiCandidateCa
     expectedSalarySar: c.expectedSalarySar,
     passportMasked: c.passportMasked,
     status: c.status,
-    medicalStatus: c.medicalStatus,
+    medicalStatus: c.medicalStatus ?? undefined,
     internalInterviewScore: c.internalInterviewScore,
     heightCm: c.heightCm,
     weightKg: c.weightKg,

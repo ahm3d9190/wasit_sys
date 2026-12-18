@@ -38,6 +38,7 @@ import { registerFinanceRoutes } from "./routes/finance.routes.ts";
 import { registerDocumentRoutes } from "./routes/documents.routes.ts";
 import { registerReportRoutes } from "./routes/reports.routes.ts";
 import { registerNotificationRoutes } from "./routes/notifications.routes.ts";
+import { registerPushAndRulesRoutes } from "./routes/pushAndRules.routes.ts";
 import { registerSupportRoutes } from "./routes/support.routes.ts";
 import { registerWhatsAppRoutes } from "./routes/whatsapp.routes.ts";
 import { registerWhatsAppOpsRoutes } from "./routes/whatsappOps.routes.ts";
@@ -497,6 +498,7 @@ export function createApiRouter(): express.Router {
   registerDocumentRoutes(router);
   registerReportRoutes(router);
   registerNotificationRoutes(router);
+  registerPushAndRulesRoutes(router);
   registerSupportRoutes(router);
   registerWhatsAppRoutes(router);
   registerWhatsAppOpsRoutes(router);

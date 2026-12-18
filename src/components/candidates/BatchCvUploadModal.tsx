@@ -14,8 +14,46 @@ import {
   XCircle,
 } from "lucide-react";
 import { apiRequest } from "../../lib/api";
-import type { ParsedCvResult } from "../../shared/types";
+import type { ExperienceCalculationSource, ParsedCvEvidence, ParsedCvResult } from "../../shared/types";
+import { STANDARD_PROFESSIONS, STANDARD_RELIGIONS, WORLD_NATIONALITIES } from "../../shared/referenceCatalog.ts";
+import { SmartCombobox } from "../ui/SmartCombobox.tsx";
 import { BTN_PRIMARY, BTN_SECONDARY, BTN_TEAL, Field, INPUT_CLS, InlineAlert, Modal } from "../ui";
+
+const EMPTY_SINGLE_FORM = {
+  fullName: "",
+  nationality: "",
+  profession: "",
+  dateOfBirth: "",
+  religion: "",
+  passportNumber: "",
+  expectedSalarySar: "",
+  experienceYears: "",
+  gccExperience: false,
+  hasVideo: false,
+  medicalStatus: "" as "" | "PENDING" | "FIT" | "UNFIT",
+  heightCm: "",
+  weightKg: "",
+  skills: "",
+  cvSource: "",
+  cvMarkdown: "",
+};
+
+const TRACKED_SINGLE_FIELDS = [
+  "fullName",
+  "nationality",
+  "profession",
+  "dateOfBirth",
+  "religion",
+  "passportNumber",
+  "expectedSalarySar",
+  "experienceYears",
+  "medicalStatus",
+  "heightCm",
+  "weightKg",
+  "skills",
+] as const;
+
+const CANDIDATE_RELIGIONS = STANDARD_RELIGIONS.filter((r) => r.value !== "أي ديانة");
 
 const ALLOWED_CV_EXT_RE = /\.(pdf|docx|doc|txt|csv|png|jpg|jpeg|webp)$/i;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -151,24 +189,21 @@ export function BatchCvUploadModal({
     reasonEn?: string;
   } | null>(null);
   const [singleError, setSingleError] = useState("");
-  const [singleForm, setSingleForm] = useState({
-    fullName: "",
-    nationality: "الفلبين",
-    profession: "عاملة منزلية",
-    dateOfBirth: "1996-05-15",
-    religion: "مسلمة",
-    passportNumber: "",
-    expectedSalarySar: "1500",
-    experienceYears: "2",
-    gccExperience: false,
-    hasVideo: false,
-    medicalStatus: "PENDING" as "PENDING" | "FIT" | "UNFIT",
-    heightCm: "",
-    weightKg: "",
-    skills: "",
-    cvSource: "استيراد سيرة ذاتية تلقائي",
-    cvMarkdown: "",
-  });
+  const [singleForm, setSingleForm] = useState({ ...EMPTY_SINGLE_FORM });
+  const [singleEvidence, setSingleEvidence] = useState<ParsedCvEvidence>({});
+  const [singleMissingFields, setSingleMissingFields] = useState<Set<string>>(() => new Set());
+  const [singleExpSource, setSingleExpSource] = useState<ExperienceCalculationSource>(null);
+  const [singleExpNote, setSingleExpNote] = useState<string | null>(null);
+  const [singleLanguage, setSingleLanguage] = useState<ParsedCvResult["language"]>("unknown");
+
+  const resetSingleMeta = () => {
+    setSingleForm({ ...EMPTY_SINGLE_FORM });
+    setSingleEvidence({});
+    setSingleMissingFields(new Set());
+    setSingleExpSource(null);
+    setSingleExpNote(null);
+    setSingleLanguage("unknown");
+  };
 
   const resetAll = () => {
     setQueue([]);
@@ -178,6 +213,7 @@ export function BatchCvUploadModal({
     setSingleBase64("");
     setSingleDuplicate(null);
     setSingleError("");
+    resetSingleMeta();
   };
 
   const handleClose = () => {
@@ -190,8 +226,11 @@ export function BatchCvUploadModal({
     setQueue([]);
     setBatchFinished(false);
     setSingleFile(file);
+    setSingleBase64("");
     setSingleDuplicate(null);
     setSingleError("");
+    // Always wipe previous candidate state before parsing a new CV (zero state leakage!)
+    resetSingleMeta();
 
     if (!ALLOWED_CV_EXT_RE.test(file.name)) {
       setSingleError(t("صيغة الملف غير مدعومة (المسموح: PDF, DOCX, DOC, TXT, صور)", "Unsupported file format"));
@@ -219,24 +258,37 @@ export function BatchCvUploadModal({
       });
       setSingleDuplicate(res.duplicate);
       const p = res.parsed;
-      setSingleForm({
-        fullName: p.fullName || "",
-        nationality: p.nationality || "الفلبين",
-        profession: p.profession || "عاملة منزلية",
-        dateOfBirth: p.dateOfBirth || "1996-05-15",
-        religion: p.religion || "مسلمة",
-        passportNumber: p.passportNumber || "",
-        expectedSalarySar: String(p.expectedSalarySar || 1500),
-        experienceYears: String(p.experienceYears ?? 2),
-        gccExperience: Boolean(p.gccExperience),
-        hasVideo: Boolean(p.hasVideo),
-        medicalStatus: p.medicalStatus || "PENDING",
-        heightCm: p.heightCm ? String(p.heightCm) : "",
-        weightKg: p.weightKg ? String(p.weightKg) : "",
-        skills: (p.skills || []).join("، "),
-        cvSource: p.cvSource || "استيراد سيرة ذاتية تلقائي",
-        cvMarkdown: p.markdownContent || "",
-      });
+      const f = p.fields || p;
+      const nextForm = {
+        fullName: f.fullName ?? "",
+        nationality: f.nationality ?? "",
+        profession: f.profession ?? "",
+        dateOfBirth: f.dateOfBirth ?? "",
+        religion: f.religion ?? "",
+        passportNumber: f.passportNumber ?? "",
+        expectedSalarySar: f.expectedSalarySar !== null && f.expectedSalarySar !== undefined ? String(f.expectedSalarySar) : "",
+        experienceYears: f.experienceYears !== null && f.experienceYears !== undefined ? String(f.experienceYears) : "",
+        gccExperience: f.gccExperience === true,
+        hasVideo: f.hasVideo === true,
+        medicalStatus: (f.medicalStatus ?? "") as "" | "PENDING" | "FIT" | "UNFIT",
+        heightCm: f.heightCm !== null && f.heightCm !== undefined ? String(f.heightCm) : "",
+        weightKg: f.weightKg !== null && f.weightKg !== undefined ? String(f.weightKg) : "",
+        skills: Array.isArray(f.skills) && f.skills.length > 0 ? f.skills.join("، ") : "",
+        cvSource: "",
+        cvMarkdown: p.markdown ?? p.markdownContent ?? "",
+      };
+      const missing = new Set<string>();
+      for (const k of TRACKED_SINGLE_FIELDS) {
+        if (!String(nextForm[k] ?? "").trim()) {
+          missing.add(k);
+        }
+      }
+      setSingleForm(nextForm);
+      setSingleEvidence(p.evidence || {});
+      setSingleMissingFields(missing);
+      setSingleExpSource(p.experienceSource ?? null);
+      setSingleExpNote(p.experienceCalculationNote ?? null);
+      setSingleLanguage(p.language ?? "unknown");
     } catch (err: any) {
       setSingleError(err?.message || t("تعذر قراءة السيرة الذاتية", "Failed to parse CV"));
     } finally {
@@ -300,25 +352,25 @@ export function BatchCvUploadModal({
           fileName: singleFile.name,
           mimeType: singleFile.type || "application/octet-stream",
           contentBase64: singleBase64,
-          fullName: singleForm.fullName.trim(),
-          nationality: singleForm.nationality.trim(),
-          profession: singleForm.profession.trim(),
-          dateOfBirth: singleForm.dateOfBirth,
-          religion: singleForm.religion.trim(),
-          passportNumber: singleForm.passportNumber.trim() || undefined,
-          expectedSalarySar: Number(singleForm.expectedSalarySar) || 1500,
-          experienceYears: Number(singleForm.experienceYears) || 0,
+          fullName: singleForm.fullName.trim() || null,
+          nationality: singleForm.nationality.trim() || null,
+          profession: singleForm.profession.trim() || null,
+          dateOfBirth: singleForm.dateOfBirth.trim() || null,
+          religion: singleForm.religion.trim() || null,
+          passportNumber: singleForm.passportNumber.trim() || null,
+          expectedSalarySar: singleForm.expectedSalarySar.trim() ? Number(singleForm.expectedSalarySar) : null,
+          experienceYears: singleForm.experienceYears.trim() ? Number(singleForm.experienceYears) : null,
           gccExperience: singleForm.gccExperience,
           hasVideo: singleForm.hasVideo,
-          medicalStatus: singleForm.medicalStatus,
-          heightCm: singleForm.heightCm ? Number(singleForm.heightCm) : null,
-          weightKg: singleForm.weightKg ? Number(singleForm.weightKg) : null,
+          medicalStatus: singleForm.medicalStatus || null,
+          heightCm: singleForm.heightCm.trim() ? Number(singleForm.heightCm) : null,
+          weightKg: singleForm.weightKg.trim() ? Number(singleForm.weightKg) : null,
           skills: singleForm.skills
             .split(/[,،]/)
             .map((s) => s.trim())
             .filter(Boolean),
-          cvSource: singleForm.cvSource.trim() || "استيراد سيرة ذاتية تلقائي",
-          cvMarkdown: singleForm.cvMarkdown.trim() || undefined,
+          cvSource: singleForm.cvSource.trim() || null,
+          cvMarkdown: singleForm.cvMarkdown.trim() || null,
           driveFileId: driveMeta?.driveFileId || null,
           driveWebViewLink: driveMeta?.driveWebViewLink || null,
           driveAccountEmail: driveMeta?.driveAccountEmail || driveEmail || null,
@@ -565,124 +617,189 @@ export function BatchCvUploadModal({
               </InlineAlert>
             )}
 
-            {!singleParsing && !singleDuplicate?.exists && !singleError && (
+            {!singleParsing && !singleDuplicate?.exists && !singleError && (() => {
+              const renderFieldHint = (key: keyof ParsedCvEvidence, currentVal: string) => {
+                const isMissing = singleMissingFields.has(key) && !currentVal.trim();
+                const ev = singleEvidence[key];
+                if (isMissing) {
+                  return (
+                    <span className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                      {t("غير مذكور في الملف - يتطلب إدخالاً يدوياً", "Not mentioned in file - manual entry required")}
+                    </span>
+                  );
+                }
+                if (ev) {
+                  return (
+                    <span
+                      title={ev}
+                      className="mt-1 block truncate rounded-md border border-emerald-200/80 bg-emerald-50/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800"
+                    >
+                      {t("دليل:", "Evidence:")} «{ev}»
+                    </span>
+                  );
+                }
+                return null;
+              };
+
+              const updateSingle = <K extends keyof typeof singleForm>(key: K, val: (typeof singleForm)[K]) => {
+                setSingleForm((prev) => ({ ...prev, [key]: val }));
+              };
+
+              return (
               <div className="space-y-3.5">
+                {singleMissingFields.size > 0 && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                    {t(
+                      "التدقيق الصارم مفعّل: لم يتم تخمين أي حقل غير موجود في السيرة الذاتية. الحقول الفارغة معلمة بوضوح لتعبئتها يدوياً عند الحاجة (يمكنك الحفظ مباشرة أو التعديل).",
+                      "Strict zero-hallucination extraction active: missing fields are left blank with no defaults. You can enter them manually or save as-is."
+                    )}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="sm:col-span-2">
-                    <Field label={t("اسم المرشح الكامل", "Full Name")} required>
+                    <Field label={t("اسم المرشح الكامل", "Full Name")}>
                       <input
-                        required
                         className={INPUT_CLS}
+                        placeholder={t("أدخل الاسم الكامل يدوياً إذا لم يُستخرج", "Enter full name manually if missing")}
                         value={singleForm.fullName}
-                        onChange={(e) => setSingleForm({ ...singleForm, fullName: e.target.value })}
+                        onChange={(e) => updateSingle("fullName", e.target.value)}
                       />
+                      {renderFieldHint("fullName", singleForm.fullName)}
                     </Field>
                   </div>
-                  <Field label={t("الجنسية", "Nationality")} required>
-                    <input
-                      required
-                      className={INPUT_CLS}
+                  <Field label={t("الجنسية", "Nationality")}>
+                    <SmartCombobox
+                      allowCustom
                       value={singleForm.nationality}
-                      onChange={(e) => setSingleForm({ ...singleForm, nationality: e.target.value })}
+                      onChange={(v) => updateSingle("nationality", v)}
+                      options={WORLD_NATIONALITIES}
+                      placeholder={t("غير محدد / اختر الجنسية...", "Not specified / Select nationality...")}
                     />
+                    {renderFieldHint("nationality", singleForm.nationality)}
                   </Field>
-                  <Field label={t("المهنة / الوظيفة", "Profession")} required>
-                    <input
-                      required
-                      className={INPUT_CLS}
+                  <Field label={t("المهنة / الوظيفة", "Profession")}>
+                    <SmartCombobox
+                      allowCustom
                       value={singleForm.profession}
-                      onChange={(e) => setSingleForm({ ...singleForm, profession: e.target.value })}
+                      onChange={(v) => updateSingle("profession", v)}
+                      options={STANDARD_PROFESSIONS}
+                      placeholder={t("غير محدد / اختر المهنة...", "Not specified / Select profession...")}
                     />
+                    {renderFieldHint("profession", singleForm.profession)}
                   </Field>
-                  <Field label={t("تاريخ الميلاد", "Date of Birth")} required>
+                  <Field label={t("تاريخ الميلاد", "Date of Birth")}>
                     <LatinDateInput
-                      required
                       value={singleForm.dateOfBirth}
-                      onChange={(val) => setSingleForm({ ...singleForm, dateOfBirth: val })}
+                      onChange={(val) => updateSingle("dateOfBirth", val)}
                     />
+                    {renderFieldHint("dateOfBirth", singleForm.dateOfBirth)}
                   </Field>
-                  <Field label={t("الديانة", "Religion")} required>
-                    <input
-                      required
-                      className={INPUT_CLS}
+                  <Field label={t("الديانة", "Religion")}>
+                    <SmartCombobox
+                      allowCustom
                       value={singleForm.religion}
-                      onChange={(e) => setSingleForm({ ...singleForm, religion: e.target.value })}
+                      onChange={(v) => updateSingle("religion", v)}
+                      options={CANDIDATE_RELIGIONS}
+                      placeholder={t("غير محدد / اختر الديانة...", "Not specified / Select religion...")}
                     />
+                    {renderFieldHint("religion", singleForm.religion)}
                   </Field>
                   <Field label={t("رقم جواز السفر", "Passport Number")}>
                     <input
                       dir="ltr"
                       className={`${INPUT_CLS} font-mono`}
+                      placeholder={t("غير محدد", "Not specified")}
                       value={singleForm.passportNumber}
-                      onChange={(e) => setSingleForm({ ...singleForm, passportNumber: e.target.value })}
+                      onChange={(e) => updateSingle("passportNumber", e.target.value)}
                     />
+                    {renderFieldHint("passportNumber", singleForm.passportNumber)}
                   </Field>
-                  <Field label={t("الراتب المتوقع (ر.س)", "Expected Salary (SAR)")} required>
+                  <Field label={t("الراتب المتوقع (ر.س)", "Expected Salary (SAR)")}>
                     <input
-                      required
                       type="number"
                       className={`${INPUT_CLS} font-mono`}
+                      placeholder={t("غير محدد — أدخل يدوياً", "Not specified — enter manually")}
                       value={singleForm.expectedSalarySar}
-                      onChange={(e) => setSingleForm({ ...singleForm, expectedSalarySar: e.target.value })}
+                      onChange={(e) => updateSingle("expectedSalarySar", e.target.value)}
                     />
+                    {renderFieldHint("expectedSalarySar", singleForm.expectedSalarySar)}
                   </Field>
-                  <Field label={t("سنوات الخبرة", "Experience Years")} required>
+                  <Field label={t("سنوات الخبرة", "Experience Years")}>
                     <input
-                      required
                       type="number"
+                      step="0.1"
                       min={0}
                       className={`${INPUT_CLS} font-mono`}
+                      placeholder={t("غير محدد — أدخل يدوياً", "Not specified — enter manually")}
                       value={singleForm.experienceYears}
-                      onChange={(e) => setSingleForm({ ...singleForm, experienceYears: e.target.value })}
+                      onChange={(e) => updateSingle("experienceYears", e.target.value)}
                     />
+                    {renderFieldHint("experienceYears", singleForm.experienceYears)}
+                    {singleExpSource && singleExpNote && singleForm.experienceYears.trim() && (
+                      <span className="mt-1 block text-[10px] font-medium text-sky-700">
+                        {singleExpSource === "CALCULATED_FROM_DATES"
+                          ? t("محسوب من تواريخ العمل:", "Calculated from dates:")
+                          : t("مذكور صراحة:", "Explicitly stated:")}{" "}
+                        {singleExpNote}
+                      </span>
+                    )}
                   </Field>
                   <Field label={t("حالة الفحص الطبي", "Medical Status")}>
                     <select
                       className={INPUT_CLS}
                       value={singleForm.medicalStatus}
                       onChange={(e) =>
-                        setSingleForm({ ...singleForm, medicalStatus: e.target.value as "PENDING" | "FIT" | "UNFIT" })
+                        updateSingle("medicalStatus", e.target.value as "" | "PENDING" | "FIT" | "UNFIT")
                       }
                     >
+                      <option value="">{t("غير محدد / اختر", "Not specified / Select")}</option>
                       <option value="PENDING">{t("قيد الانتظار", "Pending")}</option>
                       <option value="FIT">{t("لائق طبياً", "Medically Fit")}</option>
                       <option value="UNFIT">{t("غير لائق طبياً", "Medically Unfit")}</option>
                     </select>
+                    {renderFieldHint("medicalStatus", singleForm.medicalStatus)}
                   </Field>
                   <Field label={t("الطول (سم)", "Height (cm)")}>
                     <input
                       type="number"
                       min={120}
                       max={220}
+                      placeholder={t("غير محدد", "Not specified")}
                       className={`${INPUT_CLS} font-mono`}
                       value={singleForm.heightCm}
-                      onChange={(e) => setSingleForm({ ...singleForm, heightCm: e.target.value })}
+                      onChange={(e) => updateSingle("heightCm", e.target.value)}
                     />
+                    {renderFieldHint("heightCm", singleForm.heightCm)}
                   </Field>
                   <Field label={t("الوزن (كجم)", "Weight (kg)")}>
                     <input
                       type="number"
                       min={35}
                       max={160}
+                      placeholder={t("غير محدد", "Not specified")}
                       className={`${INPUT_CLS} font-mono`}
                       value={singleForm.weightKg}
-                      onChange={(e) => setSingleForm({ ...singleForm, weightKg: e.target.value })}
+                      onChange={(e) => updateSingle("weightKg", e.target.value)}
                     />
+                    {renderFieldHint("weightKg", singleForm.weightKg)}
                   </Field>
                   <div className="sm:col-span-2">
                     <Field label={t("المهارات", "Skills")}>
                       <input
                         className={INPUT_CLS}
+                        placeholder={t("غير مذكور في الملف — أضف المهارات مفصولة بفاصلة", "Not mentioned — add comma-separated skills")}
                         value={singleForm.skills}
-                        onChange={(e) => setSingleForm({ ...singleForm, skills: e.target.value })}
+                        onChange={(e) => updateSingle("skills", e.target.value)}
                       />
+                      {renderFieldHint("skills", singleForm.skills)}
                     </Field>
                   </div>
                   <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={singleForm.gccExperience}
-                      onChange={(e) => setSingleForm({ ...singleForm, gccExperience: e.target.checked })}
+                      onChange={(e) => updateSingle("gccExperience", e.target.checked)}
                     />
                     <span>{t("خبرة خليجية سابقة", "Prior GCC Experience")}</span>
                   </label>
@@ -690,23 +807,32 @@ export function BatchCvUploadModal({
                     <input
                       type="checkbox"
                       checked={singleForm.hasVideo}
-                      onChange={(e) => setSingleForm({ ...singleForm, hasVideo: e.target.checked })}
+                      onChange={(e) => updateSingle("hasVideo", e.target.checked)}
                     />
                     <span>{t("يتوفر فيديو تعريفي", "Intro Video Available")}</span>
                   </label>
                 </div>
 
-                {/* Live Parsed Markdown Box */}
+                {/* Live Parsed Original-Language Markdown Box */}
                 <div className="border border-teal-200 rounded-xl p-3 bg-teal-50/30 space-y-1.5">
-                  <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#167D83]">
-                    <FileCode2 className="w-4 h-4" />
-                    <span>{t("السيرة الذاتية المفرّغة بصيغة Markdown (قابلة للتعديل)", "Parsed CV Markdown (Editable)")}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold text-[#167D83]">
+                    <div className="flex items-center gap-1.5">
+                      <FileCode2 className="w-4 h-4" />
+                      <span>{t("التفريغ النصي بصيغة Markdown (بلغته الأصلية — قابل للتعديل)", "Original-Language CV Markdown Transcription (Editable)")}</span>
+                    </div>
+                    {singleLanguage !== "unknown" && (
+                      <span className="rounded-md bg-white border border-teal-200 px-2 py-0.5 text-[10px] font-bold text-[#167D83]">
+                        {singleLanguage === "ar" ? t("عربي", "Arabic") : singleLanguage === "en" ? t("إنجليزي", "English") : t("مختلط", "Mixed")}
+                      </span>
+                    )}
                   </div>
                   <textarea
                     rows={6}
+                    dir={singleLanguage === "en" ? "ltr" : "auto"}
                     className={`${INPUT_CLS} font-mono text-xs leading-relaxed`}
+                    placeholder={t("لا يوجد نص قابل للاستخراج من هذا الملف...", "No extractable text found in this file...")}
                     value={singleForm.cvMarkdown}
-                    onChange={(e) => setSingleForm({ ...singleForm, cvMarkdown: e.target.value })}
+                    onChange={(e) => updateSingle("cvMarkdown", e.target.value)}
                   />
                 </div>
 
@@ -721,7 +847,8 @@ export function BatchCvUploadModal({
                   </button>
                 </div>
               </div>
-            )}
+              );
+            })()}
           </form>
         )}
 

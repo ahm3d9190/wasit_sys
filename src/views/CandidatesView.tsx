@@ -69,6 +69,8 @@ import type {
   CandidateIntakeToken,
   CandidatePipelineStage,
   CandidateRecord,
+  ExperienceCalculationSource,
+  ParsedCvEvidence,
   ParsedCvResult,
   ProtectedDocument,
   PublicUser,
@@ -218,30 +220,49 @@ export function CandidatesView({
   const [printTarget, setPrintTarget] = useState<EnrichedCandidate | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  // Add Candidate modal state (including optional CV upload inside form)
-  const [form, setForm] = useState({
+  // Add Candidate modal state (strictly empty neutral defaults — zero guessing / zero leakage)
+  const EMPTY_CANDIDATE_FORM = {
     fullName: "",
-    nationality: "الفلبين",
-    profession: "عاملة منزلية",
-    dateOfBirth: "1995-04-12",
-    religion: "مسلمة",
+    nationality: "",
+    profession: "",
+    dateOfBirth: "",
+    religion: "",
     passportNumber: "",
-    experienceYears: "3",
-    gccExperience: true,
-    skills: "تنظيف، طبخ، رعاية أطفال",
-    expectedSalarySar: "1500",
+    experienceYears: "",
+    gccExperience: false,
+    skills: "",
+    expectedSalarySar: "",
     heightCm: "",
     weightKg: "",
-    cvSource: "شريك خارجي معتمد",
-    hasVideo: true,
-    medicalStatus: "PENDING" as "PENDING" | "FIT" | "UNFIT",
+    cvSource: "",
+    hasVideo: false,
+    medicalStatus: "" as "" | "PENDING" | "FIT" | "UNFIT",
     cvMarkdown: "",
-  });
+  };
+  const CANDIDATE_RELIGIONS = STANDARD_RELIGIONS.filter((r) => r.value !== "أي ديانة");
+  const [form, setForm] = useState({ ...EMPTY_CANDIDATE_FORM });
   const [addCvFile, setAddCvFile] = useState<File | null>(null);
   const [addCvBase64, setAddCvBase64] = useState<string | null>(null);
   const [addCvDuplicate, setAddCvDuplicate] = useState<DuplicateCheckResult | null>(null);
+  const [addCvEvidence, setAddCvEvidence] = useState<ParsedCvEvidence>({});
+  const [addCvMissingFields, setAddCvMissingFields] = useState<Set<string>>(() => new Set());
+  const [addCvExpSource, setAddCvExpSource] = useState<ExperienceCalculationSource>(null);
+  const [addCvExpNote, setAddCvExpNote] = useState<string | null>(null);
+  const [addCvLanguage, setAddCvLanguage] = useState<ParsedCvResult["language"]>("unknown");
   const [addParsing, setAddParsing] = useState(false);
   const [addSaving, setAddSaving] = useState(false);
+
+  const resetAddCandidateModal = () => {
+    setForm({ ...EMPTY_CANDIDATE_FORM });
+    setAddCvFile(null);
+    setAddCvBase64(null);
+    setAddCvDuplicate(null);
+    setAddCvEvidence({});
+    setAddCvMissingFields(new Set());
+    setAddCvExpSource(null);
+    setAddCvExpNote(null);
+    setAddCvLanguage("unknown");
+  };
 
   // Edit Candidate modal state (includes structured fields + cvMarkdown)
   const [editForm, setEditForm] = useState({
@@ -251,15 +272,15 @@ export function CandidatesView({
     dateOfBirth: "",
     religion: "",
     passportNumber: "",
-    experienceYears: "0",
+    experienceYears: "",
     gccExperience: false,
     skills: "",
-    expectedSalarySar: "1500",
+    expectedSalarySar: "",
     heightCm: "",
     weightKg: "",
     cvSource: "",
     hasVideo: false,
-    medicalStatus: "PENDING" as "PENDING" | "FIT" | "UNFIT",
+    medicalStatus: "" as "" | "PENDING" | "FIT" | "UNFIT",
     status: "AVAILABLE_FOR_MATCHING" as CandidateRecord["status"],
     cvMarkdown: "",
   });
@@ -898,11 +919,17 @@ export function CandidatesView({
     }
   };
 
-  // Optional CV upload inside Add Candidate modal
+  // Optional CV upload inside Add Candidate modal (strict zero-hallucination reset!)
   const handleSelectAddFormCv = async (file: File | null) => {
+    setForm({ ...EMPTY_CANDIDATE_FORM });
     setAddCvFile(file);
     setAddCvBase64(null);
     setAddCvDuplicate(null);
+    setAddCvEvidence({});
+    setAddCvMissingFields(new Set());
+    setAddCvExpSource(null);
+    setAddCvExpNote(null);
+    setAddCvLanguage("unknown");
     if (!file) return;
 
     setAddParsing(true);
@@ -929,25 +956,59 @@ export function CandidatesView({
             : res.duplicate.reasonEn || "Duplicate CV detected"
         );
       } else {
-        setForm((prev) => ({
-          ...prev,
-          fullName: prev.fullName.trim() ? prev.fullName : res.parsed.fullName,
-          nationality: res.parsed.nationality || prev.nationality,
-          profession: res.parsed.profession || prev.profession,
-          dateOfBirth: res.parsed.dateOfBirth || prev.dateOfBirth,
-          religion: res.parsed.religion || prev.religion,
-          passportNumber: prev.passportNumber.trim() ? prev.passportNumber : res.parsed.passportNumber || "",
-          experienceYears: String(res.parsed.experienceYears),
-          gccExperience: res.parsed.gccExperience,
-          hasVideo: res.parsed.hasVideo ?? prev.hasVideo,
-          expectedSalarySar: String(res.parsed.expectedSalarySar),
-          heightCm: res.parsed.heightCm ? String(res.parsed.heightCm) : prev.heightCm,
-          weightKg: res.parsed.weightKg ? String(res.parsed.weightKg) : prev.weightKg,
-          medicalStatus: res.parsed.medicalStatus || prev.medicalStatus,
-          skills: res.parsed.skills.length > 0 ? res.parsed.skills.join("، ") : prev.skills,
-          cvMarkdown: res.parsed.markdownContent || prev.cvMarkdown,
-        }));
-        onToast("info", t("تم تعبئة الحقول وتفريغ Markdown تلقائياً من السيرة المرفقة", "Fields & Markdown auto-filled from attached CV"));
+        const p = res.parsed;
+        const f = p.fields || p;
+        const nextForm = {
+          fullName: f.fullName ?? "",
+          nationality: f.nationality ?? "",
+          profession: f.profession ?? "",
+          dateOfBirth: f.dateOfBirth ?? "",
+          religion: f.religion ?? "",
+          passportNumber: f.passportNumber ?? "",
+          experienceYears: f.experienceYears !== null && f.experienceYears !== undefined ? String(f.experienceYears) : "",
+          gccExperience: f.gccExperience === true,
+          hasVideo: f.hasVideo === true,
+          expectedSalarySar: f.expectedSalarySar !== null && f.expectedSalarySar !== undefined ? String(f.expectedSalarySar) : "",
+          heightCm: f.heightCm !== null && f.heightCm !== undefined ? String(f.heightCm) : "",
+          weightKg: f.weightKg !== null && f.weightKg !== undefined ? String(f.weightKg) : "",
+          medicalStatus: (f.medicalStatus ?? "") as "" | "PENDING" | "FIT" | "UNFIT",
+          skills: Array.isArray(f.skills) && f.skills.length > 0 ? f.skills.join("، ") : "",
+          cvSource: "",
+          cvMarkdown: p.markdown ?? p.markdownContent ?? "",
+        };
+        const missing = new Set<string>();
+        const checkKeys = [
+          "fullName",
+          "nationality",
+          "profession",
+          "dateOfBirth",
+          "religion",
+          "passportNumber",
+          "experienceYears",
+          "expectedSalarySar",
+          "heightCm",
+          "weightKg",
+          "medicalStatus",
+          "skills",
+        ] as const;
+        for (const k of checkKeys) {
+          if (!String(nextForm[k] ?? "").trim()) {
+            missing.add(k);
+          }
+        }
+        setForm(nextForm);
+        setAddCvEvidence(p.evidence || {});
+        setAddCvMissingFields(missing);
+        setAddCvExpSource(p.experienceSource ?? null);
+        setAddCvExpNote(p.experienceCalculationNote ?? null);
+        setAddCvLanguage(p.language ?? "unknown");
+        onToast(
+          "info",
+          t(
+            "تم استخراج الحقول المؤكدة فقط وترك غير المذكور فارغاً للتدقيق اليدوي",
+            "Verified fields extracted only; unmentioned fields left blank for manual entry"
+          )
+        );
       }
     } catch (err) {
       onToast("error", err instanceof ApiError ? err.message : t("تعذر تحليل الملف المرفق", "Failed to parse attached CV"));
@@ -973,10 +1034,11 @@ export function CandidatesView({
         skipOfflineQueue: true,
         body: {
           ...form,
-          experienceYears: Number(form.experienceYears),
-          expectedSalarySar: Number(form.expectedSalarySar),
-          heightCm: form.heightCm ? Number(form.heightCm) : null,
-          weightKg: form.weightKg ? Number(form.weightKg) : null,
+          experienceYears: form.experienceYears.trim() ? Number(form.experienceYears) : null,
+          expectedSalarySar: form.expectedSalarySar.trim() ? Number(form.expectedSalarySar) : null,
+          heightCm: form.heightCm.trim() ? Number(form.heightCm) : null,
+          weightKg: form.weightKg.trim() ? Number(form.weightKg) : null,
+          medicalStatus: form.medicalStatus || null,
           skills: form.skills
             .split(/[،,]/)
             .map((s) => s.trim())
@@ -996,10 +1058,7 @@ export function CandidatesView({
         },
       });
       setShowAdd(false);
-      setForm({ ...form, fullName: "", passportNumber: "", heightCm: "", weightKg: "", cvMarkdown: "" });
-      setAddCvFile(null);
-      setAddCvBase64(null);
-      setAddCvDuplicate(null);
+      resetAddCandidateModal();
       onToast(
         "success",
         driveInfo
@@ -1018,20 +1077,20 @@ export function CandidatesView({
     setEditTarget(cand);
     setEditForm({
       fullName: cand.fullName,
-      nationality: cand.nationality,
-      profession: cand.profession,
-      dateOfBirth: cand.dateOfBirth,
-      religion: cand.religion,
+      nationality: cand.nationality || "",
+      profession: cand.profession || "",
+      dateOfBirth: cand.dateOfBirth || "",
+      religion: cand.religion || "",
       passportNumber: "",
-      experienceYears: String(cand.experienceYears),
-      gccExperience: cand.gccExperience,
+      experienceYears: cand.experienceYears !== undefined && cand.experienceYears !== null ? String(cand.experienceYears) : "",
+      gccExperience: Boolean(cand.gccExperience),
       skills: (cand.skills || []).join("، "),
-      expectedSalarySar: cand.salaryMasked ? "" : String(cand.expectedSalarySar),
+      expectedSalarySar: cand.salaryMasked || !cand.expectedSalarySar ? "" : String(cand.expectedSalarySar),
       heightCm: cand.heightCm ? String(cand.heightCm) : "",
       weightKg: cand.weightKg ? String(cand.weightKg) : "",
-      cvSource: cand.sourceMasked ? "" : cand.cvSource,
-      hasVideo: cand.hasVideo,
-      medicalStatus: cand.medicalStatus || "PENDING",
+      cvSource: cand.sourceMasked ? "" : (cand.cvSource || ""),
+      hasVideo: Boolean(cand.hasVideo),
+      medicalStatus: (cand.medicalStatus ?? "") as "" | "PENDING" | "FIT" | "UNFIT",
       status: cand.status,
       cvMarkdown: cand.cvMarkdown || "",
     });
@@ -1048,7 +1107,7 @@ export function CandidatesView({
         profession: editForm.profession,
         dateOfBirth: editForm.dateOfBirth,
         religion: editForm.religion,
-        experienceYears: Number(editForm.experienceYears) || 0,
+        experienceYears: editForm.experienceYears.trim() ? Number(editForm.experienceYears) : 0,
         gccExperience: editForm.gccExperience,
         skills: editForm.skills
           .split(/[،,]/)
@@ -1057,7 +1116,7 @@ export function CandidatesView({
         heightCm: editForm.heightCm ? Number(editForm.heightCm) : null,
         weightKg: editForm.weightKg ? Number(editForm.weightKg) : null,
         hasVideo: editForm.hasVideo,
-        medicalStatus: editForm.medicalStatus,
+        medicalStatus: editForm.medicalStatus || null,
         cvMarkdown: editForm.cvMarkdown,
       };
       if (!rbac.hideFinancialAmounts && editForm.expectedSalarySar.trim()) {
@@ -1503,7 +1562,10 @@ export function CandidatesView({
               <button
                 type="button"
                 data-guide-id="cand-add-manual"
-                onClick={() => setShowAdd(true)}
+                onClick={() => {
+                  resetAddCandidateModal();
+                  setShowAdd(true);
+                }}
                 className={`${BTN_PRIMARY} col-span-2 sm:col-span-1 w-full sm:w-auto`}
               >
                 <UserPlus className="w-4 h-4 shrink-0" />
@@ -2048,7 +2110,10 @@ export function CandidatesView({
       {/* Add Candidate Modal (with optional CV Upload & auto-fill) */}
       <Modal
         open={showAdd}
-        onClose={() => setShowAdd(false)}
+        onClose={() => {
+          setShowAdd(false);
+          resetAddCandidateModal();
+        }}
         title={t("تسجيل مرشح جديد", "Register New Candidate")}
         subtitle={t(
           "يمكنك رفع السيرة الذاتية داخل النموذج لتعبئة الحقول وتفريغ Markdown تلقائياً وأرشفتها في Google Drive.",
@@ -2084,207 +2149,273 @@ export function CandidatesView({
             )}
           </div>
 
-          <div className="sm:col-span-2 lg:col-span-2">
-            <Field label={t("الاسم الكامل", "Full Name")} htmlFor="add-candidate-fullName" required>
-              <input
-                id="add-candidate-fullName"
-                name="fullName"
-                required
-                className={INPUT_CLS}
-                value={form.fullName}
-                onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-              />
-            </Field>
-          </div>
-          <Field label={t("الجنسية", "Nationality")} htmlFor="add-candidate-nationality" required>
-            <SmartCombobox
-              id="add-candidate-nationality"
-              name="nationality"
-              required
-              allowCustom
-              value={form.nationality}
-              onChange={(v) => setForm({ ...form, nationality: v })}
-              options={WORLD_NATIONALITIES}
-              placeholder={t("ابحث عن الدولة / الجنسية...", "Search country...")}
-            />
-          </Field>
-          <Field label={t("المهنة", "Profession")} htmlFor="add-candidate-profession" required>
-            <SmartCombobox
-              id="add-candidate-profession"
-              name="profession"
-              required
-              allowCustom
-              value={form.profession}
-              onChange={(v) => setForm({ ...form, profession: v })}
-              options={STANDARD_PROFESSIONS}
-              placeholder={t("ابحث أو اختر المهنة...", "Search profession...")}
-            />
-          </Field>
+          {(() => {
+            const renderAddHint = (key: keyof ParsedCvEvidence, val: string) => {
+              if (!addCvFile) return null;
+              const isMissing = addCvMissingFields.has(key) && !val.trim();
+              const ev = addCvEvidence[key];
+              if (isMissing) {
+                return (
+                  <span className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                    {t("غير مذكور في الملف - يتطلب إدخالاً يدوياً", "Not mentioned in file - manual entry required")}
+                  </span>
+                );
+              }
+              if (ev) {
+                return (
+                  <span
+                    title={ev}
+                    className="mt-1 block truncate rounded-md border border-emerald-200/80 bg-emerald-50/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800"
+                  >
+                    {t("دليل:", "Evidence:")} «{ev}»
+                  </span>
+                );
+              }
+              return null;
+            };
 
-          <Field label={t("تاريخ الميلاد", "Date of Birth")} htmlFor="add-candidate-dob" required>
-            <LatinDateInput
-              id="add-candidate-dob"
-              name="dateOfBirth"
-              required
-              value={form.dateOfBirth}
-              onChange={(val) => setForm({ ...form, dateOfBirth: val })}
-            />
-          </Field>
-          <Field label={t("الديانة", "Religion")} htmlFor="add-candidate-religion" required>
-            <SmartCombobox
-              id="add-candidate-religion"
-              name="religion"
-              required
-              allowCustom
-              value={form.religion}
-              onChange={(v) => setForm({ ...form, religion: v })}
-              options={STANDARD_RELIGIONS}
-              placeholder={t("اختر الديانة...", "Select religion...")}
-            />
-          </Field>
-          <Field label={t("رقم جواز السفر", "Passport Number")} htmlFor="add-candidate-passportNumber" required>
-            <input
-              id="add-candidate-passportNumber"
-              name="passportNumber"
-              required
-              dir="ltr"
-              className={`${INPUT_CLS} font-mono`}
-              value={form.passportNumber}
-              onChange={(e) => setForm({ ...form, passportNumber: e.target.value })}
-            />
-          </Field>
-          <Field label={t("حالة الفحص الطبي", "Medical Status")} htmlFor="add-candidate-medicalStatus">
-            <select
-              id="add-candidate-medicalStatus"
-              name="medicalStatus"
-              className={INPUT_CLS}
-              value={form.medicalStatus}
-              onChange={(e) => setForm({ ...form, medicalStatus: e.target.value as "PENDING" | "FIT" | "UNFIT" })}
-            >
-              <option value="PENDING">{t("قيد الانتظار", "Pending")}</option>
-              <option value="FIT">{t("لائق طبياً", "Medically Fit")}</option>
-              <option value="UNFIT">{t("غير لائق طبياً", "Medically Unfit")}</option>
-            </select>
-          </Field>
+            return (
+              <>
+                <div className="sm:col-span-2 lg:col-span-2">
+                  <Field label={t("الاسم الكامل", "Full Name")} htmlFor="add-candidate-fullName" required>
+                    <input
+                      id="add-candidate-fullName"
+                      name="fullName"
+                      required
+                      className={INPUT_CLS}
+                      placeholder={t("أدخل الاسم الكامل...", "Enter full name...")}
+                      value={form.fullName}
+                      onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                    />
+                    {renderAddHint("fullName", form.fullName)}
+                  </Field>
+                </div>
+                <Field label={t("الجنسية", "Nationality")} htmlFor="add-candidate-nationality">
+                  <SmartCombobox
+                    id="add-candidate-nationality"
+                    name="nationality"
+                    allowCustom
+                    value={form.nationality}
+                    onChange={(v) => setForm({ ...form, nationality: v })}
+                    options={WORLD_NATIONALITIES}
+                    placeholder={t("غير محدد / اختر الدولة...", "Not specified / Select country...")}
+                  />
+                  {renderAddHint("nationality", form.nationality)}
+                </Field>
+                <Field label={t("المهنة", "Profession")} htmlFor="add-candidate-profession">
+                  <SmartCombobox
+                    id="add-candidate-profession"
+                    name="profession"
+                    allowCustom
+                    value={form.profession}
+                    onChange={(v) => setForm({ ...form, profession: v })}
+                    options={STANDARD_PROFESSIONS}
+                    placeholder={t("غير محدد / اختر المهنة...", "Not specified / Select profession...")}
+                  />
+                  {renderAddHint("profession", form.profession)}
+                </Field>
 
-          <Field label={t("الراتب المتوقع (ر.س)", "Expected Salary (SAR)")} htmlFor="add-candidate-salary" required>
-            <Input
-              id="add-candidate-salary"
-              name="expectedSalarySar"
-              required
-              type="number"
-              inputMode="decimal"
-              className="font-mono"
-              value={form.expectedSalarySar}
-              onChange={(e) => setForm({ ...form, expectedSalarySar: e.target.value })}
-            />
-          </Field>
-          <Field label={t("سنوات الخبرة", "Experience Years")} htmlFor="add-candidate-experience" required>
-            <Input
-              id="add-candidate-experience"
-              name="experienceYears"
-              required
-              type="number"
-              inputMode="numeric"
-              className="font-mono"
-              value={form.experienceYears}
-              onChange={(e) => setForm({ ...form, experienceYears: e.target.value })}
-            />
-          </Field>
-          <Field label={t("الطول (سم — اختياري)", "Height (cm — optional)")} htmlFor="add-candidate-height">
-            <Input
-              id="add-candidate-height"
-              name="heightCm"
-              type="number"
-              inputMode="numeric"
-              placeholder={t("مثلاً: 162", "e.g., 162")}
-              className="font-mono"
-              value={form.heightCm}
-              onChange={(e) => setForm({ ...form, heightCm: e.target.value })}
-            />
-          </Field>
-          <Field label={t("الوزن (كجم — اختياري)", "Weight (kg — optional)")} htmlFor="add-candidate-weight">
-            <Input
-              id="add-candidate-weight"
-              name="weightKg"
-              type="number"
-              inputMode="numeric"
-              placeholder={t("مثلاً: 58", "e.g., 58")}
-              className="font-mono"
-              value={form.weightKg}
-              onChange={(e) => setForm({ ...form, weightKg: e.target.value })}
-            />
-          </Field>
+                <Field label={t("تاريخ الميلاد", "Date of Birth")} htmlFor="add-candidate-dob">
+                  <LatinDateInput
+                    id="add-candidate-dob"
+                    name="dateOfBirth"
+                    value={form.dateOfBirth}
+                    onChange={(val) => setForm({ ...form, dateOfBirth: val })}
+                  />
+                  {renderAddHint("dateOfBirth", form.dateOfBirth)}
+                </Field>
+                <Field label={t("الديانة", "Religion")} htmlFor="add-candidate-religion">
+                  <SmartCombobox
+                    id="add-candidate-religion"
+                    name="religion"
+                    allowCustom
+                    value={form.religion}
+                    onChange={(v) => setForm({ ...form, religion: v })}
+                    options={CANDIDATE_RELIGIONS}
+                    placeholder={t("غير محدد / اختر الديانة...", "Not specified / Select religion...")}
+                  />
+                  {renderAddHint("religion", form.religion)}
+                </Field>
+                <Field label={t("رقم جواز السفر", "Passport Number")} htmlFor="add-candidate-passportNumber">
+                  <input
+                    id="add-candidate-passportNumber"
+                    name="passportNumber"
+                    dir="ltr"
+                    placeholder={t("غير محدد", "Not specified")}
+                    className={`${INPUT_CLS} font-mono`}
+                    value={form.passportNumber}
+                    onChange={(e) => setForm({ ...form, passportNumber: e.target.value })}
+                  />
+                  {renderAddHint("passportNumber", form.passportNumber)}
+                </Field>
+                <Field label={t("حالة الفحص الطبي", "Medical Status")} htmlFor="add-candidate-medicalStatus">
+                  <select
+                    id="add-candidate-medicalStatus"
+                    name="medicalStatus"
+                    className={INPUT_CLS}
+                    value={form.medicalStatus}
+                    onChange={(e) =>
+                      setForm({ ...form, medicalStatus: e.target.value as "" | "PENDING" | "FIT" | "UNFIT" })
+                    }
+                  >
+                    <option value="">{t("غير محدد / اختر", "Not specified / Select")}</option>
+                    <option value="PENDING">{t("قيد الانتظار", "Pending")}</option>
+                    <option value="FIT">{t("لائق طبياً", "Medically Fit")}</option>
+                    <option value="UNFIT">{t("غير لائق طبياً", "Medically Unfit")}</option>
+                  </select>
+                  {renderAddHint("medicalStatus", form.medicalStatus)}
+                </Field>
 
-          <Field label={t("مصدر السيرة الذاتية", "CV Source")} htmlFor="add-candidate-cvSource" required>
-            <input
-              id="add-candidate-cvSource"
-              name="cvSource"
-              required
-              className={INPUT_CLS}
-              value={form.cvSource}
-              onChange={(e) => setForm({ ...form, cvSource: e.target.value })}
-            />
-          </Field>
-          <div className="sm:col-span-2 lg:col-span-3">
-            <Field label={t("المهارات (مفصولة بفاصلة)", "Skills (comma separated)")} htmlFor="add-candidate-skills">
-              <input
-                id="add-candidate-skills"
-                name="skills"
-                className={INPUT_CLS}
-                value={form.skills}
-                onChange={(e) => setForm({ ...form, skills: e.target.value })}
-              />
-            </Field>
-          </div>
+                <Field label={t("الراتب المتوقع (ر.س)", "Expected Salary (SAR)")} htmlFor="add-candidate-salary">
+                  <Input
+                    id="add-candidate-salary"
+                    name="expectedSalarySar"
+                    type="number"
+                    inputMode="decimal"
+                    placeholder={t("غير محدد — أدخل يدوياً", "Not specified — enter manually")}
+                    className="font-mono"
+                    value={form.expectedSalarySar}
+                    onChange={(e) => setForm({ ...form, expectedSalarySar: e.target.value })}
+                  />
+                  {renderAddHint("expectedSalarySar", form.expectedSalarySar)}
+                </Field>
+                <Field label={t("سنوات الخبرة", "Experience Years")} htmlFor="add-candidate-experience">
+                  <Input
+                    id="add-candidate-experience"
+                    name="experienceYears"
+                    type="number"
+                    step="0.1"
+                    inputMode="decimal"
+                    placeholder={t("غير محدد — أدخل يدوياً", "Not specified — enter manually")}
+                    className="font-mono"
+                    value={form.experienceYears}
+                    onChange={(e) => setForm({ ...form, experienceYears: e.target.value })}
+                  />
+                  {renderAddHint("experienceYears", form.experienceYears)}
+                  {addCvExpSource && addCvExpNote && form.experienceYears.trim() && (
+                    <span className="mt-1 block text-[10px] font-medium text-sky-700">
+                      {addCvExpSource === "CALCULATED_FROM_DATES"
+                        ? t("محسوب من تواريخ العمل:", "Calculated from dates:")
+                        : t("مذكور صراحة:", "Explicitly stated:")}{" "}
+                      {addCvExpNote}
+                    </span>
+                  )}
+                </Field>
+                <Field label={t("الطول (سم — اختياري)", "Height (cm — optional)")} htmlFor="add-candidate-height">
+                  <Input
+                    id="add-candidate-height"
+                    name="heightCm"
+                    type="number"
+                    inputMode="numeric"
+                    placeholder={t("غير محدد", "Not specified")}
+                    className="font-mono"
+                    value={form.heightCm}
+                    onChange={(e) => setForm({ ...form, heightCm: e.target.value })}
+                  />
+                  {renderAddHint("heightCm", form.heightCm)}
+                </Field>
+                <Field label={t("الوزن (كجم — اختياري)", "Weight (kg — optional)")} htmlFor="add-candidate-weight">
+                  <Input
+                    id="add-candidate-weight"
+                    name="weightKg"
+                    type="number"
+                    inputMode="numeric"
+                    placeholder={t("غير محدد", "Not specified")}
+                    className="font-mono"
+                    value={form.weightKg}
+                    onChange={(e) => setForm({ ...form, weightKg: e.target.value })}
+                  />
+                  {renderAddHint("weightKg", form.weightKg)}
+                </Field>
 
-          <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-6 py-0.5">
-            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                name="gccExperience"
-                checked={form.gccExperience}
-                onChange={(e) => setForm({ ...form, gccExperience: e.target.checked })}
-              />
-              <span>{t("خبرة عمل سابقة في الخليج", "Prior GCC Experience")}</span>
-            </label>
-            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                name="hasVideo"
-                checked={form.hasVideo}
-                onChange={(e) => setForm({ ...form, hasVideo: e.target.checked })}
-              />
-              <span>{t("يتوفر فيديو تعريفي", "Intro Video Available")}</span>
-            </label>
-          </div>
+                <Field label={t("مصدر السيرة الذاتية", "CV Source")} htmlFor="add-candidate-cvSource">
+                  <input
+                    id="add-candidate-cvSource"
+                    name="cvSource"
+                    placeholder={t("أدخل مصدر السيرة الذاتية...", "Enter CV source...")}
+                    className={INPUT_CLS}
+                    value={form.cvSource}
+                    onChange={(e) => setForm({ ...form, cvSource: e.target.value })}
+                  />
+                </Field>
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <Field label={t("المهارات (مفصولة بفاصلة)", "Skills (comma separated)")} htmlFor="add-candidate-skills">
+                    <input
+                      id="add-candidate-skills"
+                      name="skills"
+                      placeholder={t("غير مذكور في الملف — أضف المهارات يدوياً", "Not mentioned — enter skills manually")}
+                      className={INPUT_CLS}
+                      value={form.skills}
+                      onChange={(e) => setForm({ ...form, skills: e.target.value })}
+                    />
+                    {renderAddHint("skills", form.skills)}
+                  </Field>
+                </div>
 
-          <div className="sm:col-span-2 lg:col-span-4">
-            <Field label={t("محتوى السيرة الذاتية المفرّغ (Markdown — اختياري)", "Parsed CV Markdown (Optional)")} htmlFor="add-candidate-cvMarkdown">
-              <textarea
-                id="add-candidate-cvMarkdown"
-                name="cvMarkdown"
-                rows={2}
-                className={`${INPUT_CLS} font-mono text-xs resize-y`}
-                placeholder={t("سيتم توليده تلقائياً إذا تُرك فارغاً...", "Auto-generated if left empty...")}
-                value={form.cvMarkdown}
-                onChange={(e) => setForm({ ...form, cvMarkdown: e.target.value })}
-              />
-            </Field>
-          </div>
-          <div className="sm:col-span-2 lg:col-span-4 flex justify-end gap-2 pt-2 border-t border-slate-100">
-            <button type="button" onClick={() => setShowAdd(false)} className={BTN_SECONDARY}>
-              {t("إلغاء", "Cancel")}
-            </button>
-            <button
-              id="add-candidate-submit-btn"
-              type="submit"
-              disabled={addSaving || addParsing || Boolean(addCvDuplicate?.exists)}
-              className={BTN_TEAL}
-            >
-              {addSaving ? t("جارٍ الحفظ...", "Saving...") : t("حفظ المرشح", "Save Candidate")}
-            </button>
-          </div>
+                <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-6 py-0.5">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      name="gccExperience"
+                      checked={form.gccExperience}
+                      onChange={(e) => setForm({ ...form, gccExperience: e.target.checked })}
+                    />
+                    <span>{t("خبرة عمل سابقة في الخليج", "Prior GCC Experience")}</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      name="hasVideo"
+                      checked={form.hasVideo}
+                      onChange={(e) => setForm({ ...form, hasVideo: e.target.checked })}
+                    />
+                    <span>{t("يتوفر فيديو تعريفي", "Intro Video Available")}</span>
+                  </label>
+                </div>
+
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <Field
+                    label={t(
+                      "التفريغ النصي للسيرة الذاتية (Markdown بلغته الأصلية — اختياري)",
+                      "Original-Language CV Markdown (Optional)"
+                    )}
+                    htmlFor="add-candidate-cvMarkdown"
+                  >
+                    <textarea
+                      id="add-candidate-cvMarkdown"
+                      name="cvMarkdown"
+                      rows={3}
+                      dir={addCvLanguage === "en" ? "ltr" : "auto"}
+                      className={`${INPUT_CLS} font-mono text-xs resize-y`}
+                      placeholder={t("يُعرض النص المفرّغ بلغته الأصلية دون إضافة بيانات غير موجودة...", "Shows transcribed original-language text with zero fabricated data...")}
+                      value={form.cvMarkdown}
+                      onChange={(e) => setForm({ ...form, cvMarkdown: e.target.value })}
+                    />
+                  </Field>
+                </div>
+                <div className="sm:col-span-2 lg:col-span-4 flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAdd(false);
+                      resetAddCandidateModal();
+                    }}
+                    className={BTN_SECONDARY}
+                  >
+                    {t("إلغاء", "Cancel")}
+                  </button>
+                  <button
+                    id="add-candidate-submit-btn"
+                    type="submit"
+                    disabled={addSaving || addParsing || Boolean(addCvDuplicate?.exists)}
+                    className={BTN_TEAL}
+                  >
+                    {addSaving ? t("جارٍ الحفظ...", "Saving...") : t("حفظ المرشح", "Save Candidate")}
+                  </button>
+                </div>
+              </>
+            );
+          })()}
         </form>
       </Modal>
 
@@ -2335,14 +2466,13 @@ export function CandidatesView({
               onChange={(val) => setEditForm({ ...editForm, dateOfBirth: val })}
             />
           </Field>
-          <Field label={t("الديانة", "Religion")} required>
+          <Field label={t("الديانة", "Religion")}>
             <SmartCombobox
-              required
               allowCustom
               value={editForm.religion}
               onChange={(v) => setEditForm({ ...editForm, religion: v })}
-              options={STANDARD_RELIGIONS}
-              placeholder={t("اختر الديانة...", "Select religion...")}
+              options={CANDIDATE_RELIGIONS}
+              placeholder={t("غير محدد / اختر الديانة...", "Not specified / Select religion...")}
             />
           </Field>
           <Field label={t("رقم جواز جديد (اختياري)", "New Passport (optional)")}>
@@ -2358,8 +2488,9 @@ export function CandidatesView({
             <select
               className={INPUT_CLS}
               value={editForm.medicalStatus}
-              onChange={(e) => setEditForm({ ...editForm, medicalStatus: e.target.value as "PENDING" | "FIT" | "UNFIT" })}
+              onChange={(e) => setEditForm({ ...editForm, medicalStatus: e.target.value as "" | "PENDING" | "FIT" | "UNFIT" })}
             >
+              <option value="">{t("غير محدد / اختر", "Not specified / Select")}</option>
               <option value="PENDING">{t("قيد الانتظار", "Pending")}</option>
               <option value="FIT">{t("لائق طبياً", "Medically Fit")}</option>
               <option value="UNFIT">{t("غير لائق طبياً", "Medically Unfit")}</option>

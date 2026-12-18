@@ -989,7 +989,7 @@ export interface CandidateRecord {
   rejectionReason?: string | null;
   autoDeleteAt?: string | null;
   preRejectStage?: CandidatePipelineStage | null;
-  medicalStatus?: "FIT" | "PENDING" | "UNFIT";
+  medicalStatus?: "FIT" | "PENDING" | "UNFIT" | null;
   status: CandidateStatus;
   hasOperationalBlock: boolean;
   operationalBlockReason: string | null;
@@ -1605,30 +1605,61 @@ export interface RecycleBinItem {
   payload: Record<string, unknown>;
 }
 
+export interface ParsedCvFields {
+  fullName: string | null;
+  nationality: string | null;
+  profession: string | null;
+  dateOfBirth: string | null;
+  age: number | null;
+  religion: string | null;
+  passportNumber: string | null;
+  experienceYears: number | null;
+  gccExperience: boolean | null;
+  skills: string[];
+  expectedSalarySar: number | null;
+  heightCm: number | null;
+  weightKg: number | null;
+  medicalStatus: "FIT" | "PENDING" | "UNFIT" | null;
+  email: string | null;
+  phone: string | null;
+  hasVideo: boolean | null;
+}
+
+export type ParsedCvEvidence = Partial<Record<keyof ParsedCvFields, string | null>>;
+
+export type ExperienceCalculationSource = "EXPLICIT_STATEMENT" | "CALCULATED_FROM_DATES" | null;
+
 export interface ParsedCvResult {
   fileName: string;
   contentSha256: string;
-  fullName: string;
-  nationality: string;
-  profession: string;
-  dateOfBirth: string;
-  age: number;
-  religion: string;
-  passportNumber: string;
-  experienceYears: number;
-  gccExperience: boolean;
+  language: "ar" | "en" | "mixed" | "unknown";
+  markdown: string;
+  fields: ParsedCvFields;
+  evidence: ParsedCvEvidence;
+  experienceSource: ExperienceCalculationSource;
+  experienceCalculationNote?: string | null;
+  // Top-level convenience mirrors (strictly matching `fields`, null when missing)
+  fullName: string | null;
+  nationality: string | null;
+  profession: string | null;
+  dateOfBirth: string | null;
+  age: number | null;
+  religion: string | null;
+  passportNumber: string | null;
+  experienceYears: number | null;
+  gccExperience: boolean | null;
   skills: string[];
-  expectedSalarySar: number;
+  expectedSalarySar: number | null;
   heightCm: number | null;
   weightKg: number | null;
-  medicalStatus: "FIT" | "PENDING" | "UNFIT";
-  cvSource: string;
+  medicalStatus: "FIT" | "PENDING" | "UNFIT" | null;
+  cvSource: string | null;
   email?: string | null;
   phone?: string | null;
-  hasVideo?: boolean;
+  hasVideo?: boolean | null;
   extractedFields: string[];
   rawTextPreview: string;
-  markdownContent?: string;
+  markdownContent: string;
 }
 
 export interface OutboxMessage {
@@ -2952,4 +2983,85 @@ export interface BotCustomPromptsContextPreview {
   truncated: boolean;
   includedIds: string[];
 }
+
+export type NotificationRuleChannelKey = "desktopPush" | "inApp" | "email" | "whatsapp";
+
+export interface NotificationRuleChannels {
+  desktopPush: boolean;
+  inApp: boolean;
+  email: boolean;
+  whatsapp: boolean;
+}
+
+export interface NotificationRuleAction {
+  id: "open" | "dismiss";
+  titleAr: string;
+  titleEn: string;
+}
+
+export type NotificationRuleCategory =
+  | "candidates"
+  | "requests"
+  | "interviews"
+  | "procedures"
+  | "finance"
+  | "tasks"
+  | "security"
+  | "system";
+
+export interface OfficeNotificationRule {
+  eventKey: string;
+  labelAr: string;
+  labelEn: string;
+  descriptionAr: string;
+  descriptionEn: string;
+  category: NotificationRuleCategory;
+  priority: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+  enabled: boolean;
+  targetRoles: string[];
+  channels: NotificationRuleChannels;
+  sound: boolean;
+  silent: boolean;
+  tag: string;
+  renotify: boolean;
+  deepLinkSection: string;
+  requireInteraction?: boolean;
+  actions: NotificationRuleAction[];
+  isSystemDefault: boolean;
+  updatedAt: string;
+  updatedBy?: string | null;
+}
+
+export interface CvStrictExtractionFlags {
+  nullOnMissing: true;
+  noHardcodedDefaults: true;
+  requireEvidence: true;
+  originalLanguageMarkdown: true;
+}
+
+export interface SystemFeatureFlags {
+  desktopPushGlobalEnabled: boolean;
+  authOtpEnabled: boolean;
+  otpChannels: {
+    email: boolean;
+    whatsapp: boolean;
+  };
+  magicLinkEnabled: boolean;
+  cvStrictExtraction: CvStrictExtractionFlags;
+  updatedAt: string;
+  updatedBy?: string | null;
+}
+
+export interface PushSubscriptionSummary {
+  id: string;
+  endpointHost: string;
+  userAgent: string;
+  deviceLabel: string;
+  createdAt: string;
+  updatedAt: string;
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+  failureCount: number;
+}
+
 

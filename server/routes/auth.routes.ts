@@ -222,6 +222,8 @@ import {
   resolveUserEmailTarget,
   resolveUserWhatsappTarget,
 } from "../services/authDeliveryService.ts";
+import { getSystemFeatureFlags } from "../services/notificationConfigService.ts";
+import { dispatchEventNotification } from "../services/webPushService.ts";
 
 function normalizeOtpDigits(raw: string): string {
   return String(raw || "")
@@ -519,9 +521,11 @@ export function registerAuthRoutes(router: express.Router): void {
         return;
       }
 
-      // Check Manager / Owner 2FA OTP challenge requirement
+      // Check Manager / Owner 2FA OTP challenge requirement (respects DB feature flags)
       const securityOtp = getOfficeSecurityOtpSettings(store);
-      if (securityOtp.managerOtpEnabled && isManagerOrOwnerUser(user, store)) {
+      const featureFlags = await getSystemFeatureFlags();
+      const otpEnabledByFlags = securityOtp.managerOtpEnabled && featureFlags.authOtpEnabled;
+      if (otpEnabledByFlags && isManagerOrOwnerUser(user, store)) {
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
         if (!Array.isArray(store.authChallenges)) {
@@ -538,8 +542,14 @@ export function registerAuthRoutes(router: express.Router): void {
           .filter((ch) => nowMs - new Date(ch.createdAt).getTime() < 24 * 60 * 60 * 1000)
           .slice(0, 300);
 
-        const availableChannels = buildUserLoginOtpChannelStatuses(user, store);
-        const requestedChannel: AuthOtpChannel = parsed.data.otpChannel || securityOtp.defaultChannel;
+        const availableChannels = buildUserLoginOtpChannelStatuses(user, store).filter((c) =>
+          c.channel === "EMAIL" ? featureFlags.otpChannels.email : featureFlags.otpChannels.whatsapp
+        );
+        const preferredChannel: AuthOtpChannel = parsed.data.otpChannel || securityOtp.defaultChannel;
+        const requestedChannel: AuthOtpChannel =
+          availableChannels.some((c) => c.channel === preferredChannel)
+            ? preferredChannel
+            : availableChannels[0]?.channel || preferredChannel;
         const selectedStatus = availableChannels.find((c) => c.channel === requestedChannel);
         const ttlMinutes = securityOtp.otpTtlMinutes;
         const challengeToken = generateSecureToken(32);
@@ -1525,6 +1535,31 @@ export function registerAuthRoutes(router: express.Router): void {
 
       const store = getStore();
       const caps = getGatewayCapabilities(store);
+      const featureFlags = await getSystemFeatureFlags();
+
+      if (!featureFlags.magicLinkEnabled) {
+        res.status(403).json({
+          success: false,
+          error: "خاصية الاستعادة عبر الرابط السحري معطلة حالياً من إعدادات النظام. يرجى استخدام مفتاح الاسترداد الاحتياطي.",
+          code: "FEATURE_DISABLED",
+        });
+        return;
+      }
+
+      if (
+        (channel === "WHATSAPP" && !featureFlags.otpChannels.whatsapp) ||
+        (channel === "EMAIL" && !featureFlags.otpChannels.email)
+      ) {
+        res.status(403).json({
+          success: false,
+          error:
+            channel === "WHATSAPP"
+              ? "قناة واتساب معطلة حالياً من إعدادات الأمان. يرجى اختيار البريد الإلكتروني أو مفتاح الاسترداد."
+              : "قناة البريد الإلكتروني معطلة حالياً من إعدادات الأمان. يرجى اختيار واتساب أو مفتاح الاسترداد.",
+          code: "CHANNEL_DISABLED",
+        });
+        return;
+      }
 
       // System-wide capability check (zero account-specific enumeration)
       if (channel === "WHATSAPP" && !caps.whatsappConfigured) {
@@ -1615,6 +1650,16 @@ export function registerAuthRoutes(router: express.Router): void {
           newValues: { channel, ttlMinutes },
         });
         await saveStoreAndFlush();
+        void dispatchEventNotification({
+          eventKey: "AUTH_SECURITY_ALERT",
+          titleAr: "تنبيه أمان: طلب استعادة كلمة مرور",
+          titleEn: "Security Alert: Password Recovery Requested",
+          bodyAr: `تم تسجيل طلب استعادة كلمة مرور عبر قناة ${channel === "WHATSAPP" ? "واتساب" : "البريد الإلكتروني"}.`,
+          bodyEn: `A password recovery request was initiated via ${channel}.`,
+          deepLinkUrl: "/?section=settings&tab=notifications",
+          sourceKey: `sec-recovery-${recId}`,
+          isSystemSmartAlert: true,
+        });
       }
 
       // Uniform non-enumerating response regardless of whether user exists or matched

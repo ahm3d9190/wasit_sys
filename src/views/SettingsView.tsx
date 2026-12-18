@@ -25,6 +25,7 @@ import { SupportAccessOtpCard } from "../components/settings/SupportAccessOtpCar
 import { ManagerSecurityOtpCard } from "../components/settings/ManagerSecurityOtpCard.tsx";
 import { QrSettingsTab } from "../components/settings/QrSettingsTab.tsx";
 import { BrandingContentTab } from "../components/settings/BrandingContentTab.tsx";
+import { DesktopPushSettingsCard } from "../components/settings/DesktopPushSettingsCard.tsx";
 import {
   BTN_DANGER,
   BTN_PRIMARY,
@@ -777,6 +778,11 @@ export function SettingsView({
               {t("حفظ التفضيلات", "Save Preferences")}
             </button>
           </form>
+        </div>
+      )}
+      {tab === "notifications" && (
+        <div className="mt-4">
+          <DesktopPushSettingsCard onToast={onToast} />
         </div>
       )}
 

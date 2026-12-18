@@ -56,6 +56,7 @@ import {
   sanitizeArabicNotificationText,
   translateCodeToArabic,
 } from "../core/notifications/arabicLabels";
+import { NotificationRulesMatrixPanel } from "../components/settings/NotificationRulesMatrixPanel.tsx";
 
 interface NotificationsViewProps {
   currentUser?: PublicUser | null;
@@ -136,7 +137,7 @@ export function NotificationsView({
   const [processing, setProcessing] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [clearingRead, setClearingRead] = useState(false);
-  const [tab, setTab] = useState<"inapp" | "reminders" | "outbox">("inapp");
+  const [tab, setTab] = useState<"inapp" | "reminders" | "outbox" | "rules">("inapp");
 
   // Search & category filter for In-App Notifications
   const [searchQuery, setSearchQuery] = useState("");
@@ -183,6 +184,7 @@ export function NotificationsView({
       inapp: t("التنبيهات الذكية وإشعارات النظام", "Smart Alerts & System Notifications"),
       reminders: t("التذكيرات اليدوية المخصصة", "Custom Manual Reminders"),
       outbox: t("صف الإرسال الخارجي", "Outbound Dispatch Queue"),
+      rules: t("قواعد الإشعارات ومفاتيح الخصائص", "Rules Matrix & Feature Flags"),
     };
     onSubViewChange(labels[tab]);
   }, [tab, onSubViewChange, t]);
@@ -925,6 +927,20 @@ export function NotificationsView({
         >
           {t(`صف الإرسال الخارجي (${outbox.length})`, `Outbound Dispatch Queue (${outbox.length})`)}
         </button>
+        {canManageSettings && (
+          <button
+            type="button"
+            onClick={() => setTab("rules")}
+            className={`min-h-[42px] px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+              tab === "rules"
+                ? "border-[var(--wasit-secondary,#167D83)] text-[var(--wasit-secondary,#167D83)]"
+                : "border-transparent text-slate-500 hover:text-slate-700"
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>{t("قواعد الإشعارات والخصائص", "Rules & Feature Flags")}</span>
+          </button>
+        )}
       </div>
 
       {/* Content */}
@@ -932,6 +948,8 @@ export function NotificationsView({
         <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-slate-500 text-sm">
           {t("جارٍ تحميل الإشعارات والتذكيرات...", "Loading notifications & reminders...")}
         </div>
+      ) : tab === "rules" && canManageSettings ? (
+        <NotificationRulesMatrixPanel onToast={onToast} />
       ) : tab === "inapp" ? (
         /* TAB 1: In-App Smart Alerts */
         <div className="space-y-4">

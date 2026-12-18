@@ -147,14 +147,18 @@ export function CompactCandidateCard({
       ? t("لائق طبياً", "Medically Fit")
       : candidate.medicalStatus === "UNFIT"
         ? t("غير لائق", "Unfit")
-        : t("قيد الانتظار", "Pending");
+        : candidate.medicalStatus === "PENDING"
+          ? t("قيد الانتظار", "Pending")
+          : t("غير محدد", "Not specified");
 
   const medicalTone =
     candidate.medicalStatus === "FIT"
       ? "bg-emerald-50 text-emerald-700 border-emerald-200"
       : candidate.medicalStatus === "UNFIT"
         ? "bg-rose-50 text-rose-700 border-rose-200"
-        : "bg-amber-50 text-amber-700 border-amber-200";
+        : candidate.medicalStatus === "PENDING"
+          ? "bg-amber-50 text-amber-700 border-amber-200"
+          : "bg-slate-50 text-slate-600 border-slate-200";
 
   const stopProp = (e: React.MouseEvent) => e.stopPropagation();
 

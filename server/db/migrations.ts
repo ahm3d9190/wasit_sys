@@ -113,6 +113,11 @@ export const POSTGRES_COLLECTION_TABLES = [
   // Owner Automated Daily Backups & Daily Reports
   "daily_backups",
   "daily_report_runs",
+
+  // Web Push & Database-Backed Notification Rules / Feature Flags Matrix
+  "push_subscriptions",
+  "office_notification_rules",
+  "system_settings",
 ] as const;
 
 export type PostgresCollectionTable = (typeof POSTGRES_COLLECTION_TABLES)[number];
@@ -213,6 +218,31 @@ const MIGRATIONS: MigrationDefinition[] = [
       `CREATE INDEX IF NOT EXISTS idx_auth_otp_challenges_user_active ON auth_otp_challenges ((data->>'userId'), (data->>'purpose')) WHERE (data->>'consumedAt') IS NULL`,
       `CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_hash ON password_reset_tokens ((data->>'tokenHash'))`,
       `CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_otp_hash ON password_reset_tokens ((data->>'otpHash')) WHERE (data->>'otpHash') IS NOT NULL`,
+    ],
+  },
+  {
+    version: 7,
+    name: "007_web_push_and_notification_rules_matrix",
+    upSql: [
+      `CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id TEXT PRIMARY KEY,
+        data JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id ON push_subscriptions ((data->>'userId'))`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_push_subscriptions_endpoint ON push_subscriptions ((data->>'endpoint'))`,
+      `CREATE TABLE IF NOT EXISTS office_notification_rules (
+        id TEXT PRIMARY KEY,
+        data JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_office_notification_rules_enabled ON office_notification_rules ((data->>'enabled'))`,
+      `CREATE INDEX IF NOT EXISTS idx_office_notification_rules_category ON office_notification_rules ((data->>'category'))`,
+      `CREATE TABLE IF NOT EXISTS system_settings (
+        id TEXT PRIMARY KEY,
+        data JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
     ],
   },
 ];

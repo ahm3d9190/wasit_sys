@@ -385,7 +385,7 @@ export function notifyNewCandidateAdded(
 
   if (recipientIds.length === 0) return 0;
 
-  return createNotification({
+  const created = createNotification({
     userIds: recipientIds,
     titleAr: "تم إضافة مرشح جديد",
     titleEn: "New Candidate Added",
@@ -403,6 +403,29 @@ export function notifyNewCandidateAdded(
       highlight: cand.code,
     },
   });
+
+  // Also dispatch external OS-level Web Push / optional channels governed by DB notification rules
+  void import("../services/webPushService.ts")
+    .then(({ dispatchEventNotification }) =>
+      dispatchEventNotification({
+        eventKey: "NEW_CANDIDATE",
+        titleAr: "مرشح جديد في النظام",
+        titleEn: "New Candidate Added",
+        bodyAr: `تمت إضافة ملف مرشح جديد (${cand.profession || "بدون مهنة"} - ${cand.nationality || "غير محدد"}).`,
+        bodyEn: `New candidate added (${cand.profession || "unspecified"} - ${cand.nationality || "unspecified"}).`,
+        excludeUserId,
+        countryScope: cand.nationality,
+        deepLinkUrl: `/?section=candidates&highlight=${encodeURIComponent(cand.code)}`,
+        sourceKey: `new-cand-${cand.id}`,
+        highlight: cand.code,
+        isSystemSmartAlert: true,
+      })
+    )
+    .catch(() => {
+      // Safe fallback: in-app notification already created synchronously
+    });
+
+  return created;
 }
 
 function inferLogModule(actionType: string, entityType: string): import("../../src/shared/types.ts").EntityActivityModule {
