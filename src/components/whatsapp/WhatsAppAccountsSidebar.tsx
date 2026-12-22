@@ -240,15 +240,27 @@ export function WhatsAppAccountsSidebar({
           )}
 
           {/* QR / Pairing Code Display (Admin only) */}
+          {isAdmin && selectedAccount.status === "CONNECTING" && !selectedAccount.qrDataUrl && (
+            <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 text-center">
+              <RefreshCw className="mx-auto h-6 w-6 animate-spin text-[#0F766E]" />
+              <p className="mt-2 text-[11px] font-semibold text-[#0F2933]">
+                {isAr ? "جارٍ تجهيز رمز QR للربط..." : "Generating WhatsApp QR code..."}
+              </p>
+              <p className="mt-0.5 text-[10px] text-slate-500">
+                {isAr ? "انتظر ثوانٍ قليلة حتى يظهر الرمز" : "Please wait a few seconds"}
+              </p>
+            </div>
+          )}
+
           {isAdmin && selectedAccount.status === "WAITING_QR" && selectedAccount.qrDataUrl && (
             <div className="rounded-xl border border-[#E2E8F0] bg-white p-2 text-center">
               <img
                 src={selectedAccount.qrDataUrl}
                 alt="WhatsApp QR"
-                className="mx-auto h-36 w-36 object-contain"
+                className="mx-auto h-40 w-40 object-contain"
               />
-              <p className="mt-1 text-[10px] text-slate-500">
-                {isAr ? "امسح الرمز من واتساب على الجوال" : "Scan QR with WhatsApp"}
+              <p className="mt-1 text-[10px] font-medium text-slate-600">
+                {isAr ? "امسح الرمز من واتساب ← الأجهزة المرتبطة" : "Scan QR from WhatsApp → Linked Devices"}
               </p>
             </div>
           )}

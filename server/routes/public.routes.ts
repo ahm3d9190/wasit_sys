@@ -95,23 +95,54 @@ export function registerPublicRoutes(router: express.Router): void {
 
       const schema = z.object({
         fullName: z.string().trim().min(3, "يرجى إدخال الاسم الكامل"),
+        gender: z.enum(["FEMALE", "MALE"]).optional().nullable(),
         nationality: z.string().trim().min(2, "يرجى إدخال الجنسية"),
         profession: z.string().trim().min(2, "يرجى إدخال المهنة"),
-        dateOfBirth: z.string().min(4).optional(),
+        secondaryProfession: z.string().trim().max(120).optional().nullable(),
+        dateOfBirth: z.string().min(4).optional().nullable(),
         age: z.number().int().min(18).max(65).optional(),
-        religion: z.string().trim().min(2).default("الإسلام"),
+        placeOfBirth: z.string().trim().max(120).optional().nullable(),
+        maritalStatus: z.string().trim().max(60).optional().nullable(),
+        childrenCount: z.number().int().min(0).max(20).optional().nullable(),
+        religion: z.string().trim().min(2).default("مسلم / مسلمة"),
+        heightCm: z.number().min(100).max(230).optional().nullable(),
+        weightKg: z.number().min(30).max(200).optional().nullable(),
+        phone: z.string().trim().max(40).optional().nullable(),
+        whatsapp: z.string().trim().max(40).optional().nullable(),
+        email: z.string().trim().email("صيغة البريد الإلكتروني غير صحيحة").or(z.literal("")).optional().nullable(),
+        currentCountry: z.string().trim().max(80).optional().nullable(),
+        currentCity: z.string().trim().max(100).optional().nullable(),
+        currentAddress: z.string().trim().max(260).optional().nullable(),
+        emergencyContactName: z.string().trim().max(120).optional().nullable(),
+        emergencyContactRelation: z.string().trim().max(60).optional().nullable(),
+        emergencyContactPhone: z.string().trim().max(40).optional().nullable(),
         passportNumber: z.string().trim().min(4, "يرجى إدخال رقم الجواز"),
+        passportIssueDate: z.string().trim().max(30).optional().nullable(),
+        passportExpiryDate: z.string().trim().max(30).optional().nullable(),
+        passportIssuePlace: z.string().trim().max(100).optional().nullable(),
         experienceYears: z.number().min(0).max(40).default(0),
-        skills: z.array(z.string()).default([]),
+        gccExperience: z.boolean().default(false),
+        previousCountries: z.string().trim().max(200).optional().nullable(),
+        educationLevel: z.string().trim().max(80).optional().nullable(),
+        expectedSalarySar: z.number().min(0).max(50000).optional().nullable(),
+        availabilityToTravel: z.string().trim().max(60).optional().nullable(),
+        hasDrivingLicense: z.boolean().default(false),
+        arabicLevel: z.string().trim().max(60).optional().nullable(),
+        englishLevel: z.string().trim().max(60).optional().nullable(),
+        otherLanguages: z.string().trim().max(160).optional().nullable(),
+        skills: z.array(z.string().trim().min(1).max(80)).max(30).default([]),
+        applicantNotes: z.string().trim().max(1500).optional().nullable(),
+        consentConfirmed: z.boolean().optional().default(true),
         files: z
           .array(
             z.object({
               fileName: z.string().trim().min(2).max(160),
               mimeType: z.string().trim().min(3),
+              docType: z.string().trim().max(40).optional(),
               contentBase64: z.string().min(4).max(8_000_000),
             })
           )
-          .max(8)
+          .max(10)
           .default([]),
       });
 
@@ -122,8 +153,8 @@ export function registerPublicRoutes(router: express.Router): void {
       const d = parsed.data;
       const now = new Date().toISOString();
       const dateOfBirth =
-        d.dateOfBirth ||
-        `${new Date().getFullYear() - (d.age || 25)}-01-01`;
+        (d.dateOfBirth && d.dateOfBirth.trim()) ||
+        `${new Date().getFullYear() - (d.age || 26)}-01-01`;
       const age = computeAgeFromDob(dateOfBirth);
 
       const candSeq = await allocateNextCodeNumber("candidate");
@@ -139,7 +170,20 @@ export function registerPublicRoutes(router: express.Router): void {
         const cleanBase64 = f.contentBase64.replace(/^data:[^;]+;base64,/, "");
         const buf = Buffer.from(cleanBase64, "base64");
         if (buf.length === 0 || buf.length > 5 * 1024 * 1024) continue;
-        const docType = classifyCandidateDocument(f.fileName, safeMime);
+        const allowedDocTypes = new Set([
+          "CV",
+          "PASSPORT",
+          "PHOTO",
+          "EXPERIENCE_CERT",
+          "DRIVING_LICENSE",
+          "POLICE_CLEARANCE",
+          "VIDEO",
+          "OTHER",
+        ]);
+        const docType =
+          f.docType && allowedDocTypes.has(f.docType)
+            ? (f.docType as ReturnType<typeof classifyCandidateDocument>)
+            : classifyCandidateDocument(f.fileName, safeMime);
         if (docType === "VIDEO") hasVideo = true;
         const docId = crypto.randomUUID();
         store.documents.unshift({
@@ -158,23 +202,101 @@ export function registerPublicRoutes(router: express.Router): void {
         documentIds.push(docId);
       }
 
+      const mdLines = [
+        `# ملف تقديم مرشح ذاتي (QR) — ${d.fullName}`,
+        "",
+        "## البيانات الشخصية",
+        `- **الاسم الكامل:** ${d.fullName}`,
+        d.gender ? `- **الجنس:** ${d.gender === "FEMALE" ? "أنثى" : "ذكر"}` : "",
+        `- **الجنسية:** ${d.nationality}`,
+        `- **تاريخ الميلاد / العمر:** ${dateOfBirth} (${age} سنة)`,
+        d.placeOfBirth ? `- **مكان الميلاد:** ${d.placeOfBirth}` : "",
+        d.maritalStatus ? `- **الحالة الاجتماعية:** ${d.maritalStatus}` : "",
+        d.childrenCount !== undefined && d.childrenCount !== null ? `- **عدد الأطفال:** ${d.childrenCount}` : "",
+        `- **الديانة:** ${d.religion}`,
+        d.heightCm ? `- **الطول:** ${d.heightCm} سم` : "",
+        d.weightKg ? `- **الوزن:** ${d.weightKg} كجم` : "",
+        "",
+        "## بيانات التواصل",
+        d.phone ? `- **رقم الجوال:** ${d.phone}` : "",
+        d.whatsapp ? `- **واتساب:** ${d.whatsapp}` : "",
+        d.email ? `- **البريد الإلكتروني:** ${d.email}` : "",
+        d.currentCountry || d.currentCity
+          ? `- **السكن الحالي:** ${[d.currentCountry, d.currentCity].filter(Boolean).join(" — ")}`
+          : "",
+        d.currentAddress ? `- **العنوان التفصيلي:** ${d.currentAddress}` : "",
+        d.emergencyContactName || d.emergencyContactPhone
+          ? `- **جهة اتصال للطوارئ:** ${[d.emergencyContactName, d.emergencyContactRelation, d.emergencyContactPhone].filter(Boolean).join(" — ")}`
+          : "",
+        "",
+        "## جواز السفر",
+        `- **رقم الجواز:** ${maskPassportNumber(d.passportNumber)}`,
+        d.passportIssueDate ? `- **تاريخ الإصدار:** ${d.passportIssueDate}` : "",
+        d.passportExpiryDate ? `- **تاريخ الانتهاء:** ${d.passportExpiryDate}` : "",
+        d.passportIssuePlace ? `- **جهة الإصدار:** ${d.passportIssuePlace}` : "",
+        "",
+        "## المهنة والخبرة",
+        `- **المهنة المطلوبة:** ${d.profession}`,
+        d.secondaryProfession ? `- **مهنة إضافية:** ${d.secondaryProfession}` : "",
+        `- **سنوات الخبرة:** ${d.experienceYears}`,
+        `- **خبرة في الخليج:** ${d.gccExperience ? "نعم" : "لا"}`,
+        d.previousCountries ? `- **دول العمل السابقة:** ${d.previousCountries}` : "",
+        d.educationLevel ? `- **المستوى التعليمي:** ${d.educationLevel}` : "",
+        d.expectedSalarySar ? `- **الراتب المتوقع:** ${d.expectedSalarySar} ر.س` : "",
+        d.availabilityToTravel ? `- **الجاهزية للسفر:** ${d.availabilityToTravel}` : "",
+        d.hasDrivingLicense ? `- **رخصة قيادة:** متوفرة` : "",
+        "",
+        "## اللغات والمهارات",
+        d.arabicLevel ? `- **اللغة العربية:** ${d.arabicLevel}` : "",
+        d.englishLevel ? `- **اللغة الإنجليزية:** ${d.englishLevel}` : "",
+        d.otherLanguages ? `- **لغات أخرى:** ${d.otherLanguages}` : "",
+        d.skills.length > 0 ? `- **المهارات:** ${d.skills.join("، ")}` : "",
+        d.applicantNotes ? `\n## ملاحظات المرشح\n${d.applicantNotes}` : "",
+      ].filter((line) => line !== "");
+
       const cand = {
         id: candId,
         code: candCode,
         fullName: d.fullName,
+        gender: d.gender ?? null,
         nationality: d.nationality,
         profession: d.profession,
+        secondaryProfession: d.secondaryProfession || null,
         dateOfBirth,
         age,
+        placeOfBirth: d.placeOfBirth || null,
+        maritalStatus: d.maritalStatus || null,
+        childrenCount: d.childrenCount ?? null,
         religion: d.religion,
         passportMasked: maskPassportNumber(d.passportNumber),
         encryptedPassport: encryptSensitiveField(d.passportNumber),
+        passportIssueDate: d.passportIssueDate || null,
+        passportExpiryDate: d.passportExpiryDate || null,
+        passportIssuePlace: d.passportIssuePlace || null,
+        phone: d.phone || null,
+        whatsapp: d.whatsapp || d.phone || null,
+        email: d.email && d.email.trim() ? d.email.trim() : null,
+        currentCountry: d.currentCountry || null,
+        currentCity: d.currentCity || null,
+        currentAddress: d.currentAddress || null,
+        emergencyContactName: d.emergencyContactName || null,
+        emergencyContactRelation: d.emergencyContactRelation || null,
+        emergencyContactPhone: d.emergencyContactPhone || null,
         experienceYears: d.experienceYears,
-        gccExperience: false,
+        gccExperience: Boolean(d.gccExperience),
+        previousCountries: d.previousCountries || null,
+        educationLevel: d.educationLevel || null,
+        expectedSalarySar: d.expectedSalarySar ?? 1500,
+        availabilityToTravel: d.availabilityToTravel || null,
+        hasDrivingLicense: Boolean(d.hasDrivingLicense),
+        arabicLevel: d.arabicLevel || null,
+        englishLevel: d.englishLevel || null,
+        otherLanguages: d.otherLanguages || null,
         skills: d.skills,
-        expectedSalarySar: 1500,
-        heightCm: null,
-        weightKg: null,
+        applicantNotes: d.applicantNotes || null,
+        consentConfirmed: Boolean(d.consentConfirmed),
+        heightCm: d.heightCm ?? null,
+        weightKg: d.weightKg ?? null,
         cvSource: tokenRecord?.delegateName || "QR Intake Portal",
         hasVideo,
         internalInterviewScore: null,
@@ -193,7 +315,7 @@ export function registerPublicRoutes(router: express.Router): void {
         isHidden: false,
         hiddenAt: null,
         hiddenByUserId: null,
-        cvMarkdown: null,
+        cvMarkdown: mdLines.join("\n"),
         cvFileName: null,
         documentIds,
         createdAt: now,

@@ -37,6 +37,7 @@ import {
   loadWhatsAppStation,
   setSharedActiveChatId,
   setSharedSelectedAccountId,
+  updateSharedStation,
   useSharedWhatsAppState,
 } from "../../lib/whatsappSharedStore.ts";
 import { useAutoSync } from "../../hooks/useAutoSync.ts";
@@ -232,11 +233,11 @@ export function WhatsAppOpsCenter({
   const autoOpenedRef = useRef("");
 
   const loadAll = useCallback(
-    async (silent = false) => {
+    async (silent = false, forceOverride?: boolean) => {
       if (!silent && !shared.hasLoadedOnce) setLoading(true);
       try {
         await loadWhatsAppStation({
-          force: !silent,
+          force: forceOverride ?? !silent,
           includeKpi: true,
           silent,
           preferredChatId: initialChatId || null,
@@ -350,7 +351,7 @@ export function WhatsAppOpsCenter({
   useAutoSync(
     () => {
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
-      void loadAll(true);
+      void loadAll(true, true);
       if (activeChatId) void loadChatDetails(activeChatId, true);
     },
     ["all"],
@@ -361,6 +362,19 @@ export function WhatsAppOpsCenter({
     () => station.accounts.find((a) => a.id === selectedAccountId) || station.accounts[0] || null,
     [station.accounts, selectedAccountId]
   );
+
+  // Fast-poll while QR / Pairing is actively connecting so it appears promptly even if SSE lags
+  useEffect(() => {
+    const status = selectedAccount?.status;
+    if (status !== "CONNECTING" && status !== "WAITING_QR" && status !== "WAITING_PAIRING") {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      void loadAll(true, true);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [selectedAccount?.status, loadAll]);
 
   const activeChat = useMemo(
     () => station.chats.find((c) => c.id === activeChatId) || null,
@@ -870,11 +884,20 @@ export function WhatsAppOpsCenter({
   const handleStartLink = async (accountId: string, method: WhatsAppLinkMethod, phoneNumber?: string) => {
     setLinkingBusyId(accountId);
     try {
-      await apiRequest(`/whatsapp/accounts/${accountId}/link`, {
-        method: "POST",
-        body: { method, phoneNumber: phoneNumber?.trim() || undefined, forceFresh: true },
-      });
-      await loadAll(true);
+      const res = await apiRequest<{ account?: WhatsAppAccountRecord }>(
+        `/whatsapp/accounts/${accountId}/link`,
+        {
+          method: "POST",
+          body: { method, phoneNumber: phoneNumber?.trim() || undefined, forceFresh: true },
+        }
+      );
+      if (res?.account) {
+        updateSharedStation((prev) => ({
+          ...prev,
+          accounts: (prev.accounts || []).map((a) => (a.id === accountId ? res.account! : a)),
+        }));
+      }
+      await loadAll(true, true);
     } catch (err) {
       onToast("error", (err as Error).message);
     } finally {
@@ -886,7 +909,7 @@ export function WhatsAppOpsCenter({
     setLinkingBusyId(accountId);
     try {
       await apiRequest(`/whatsapp/accounts/${accountId}/disconnect`, { method: "POST" });
-      await loadAll(true);
+      await loadAll(true, true);
     } catch (err) {
       onToast("error", (err as Error).message);
     } finally {

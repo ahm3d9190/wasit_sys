@@ -496,6 +496,92 @@ export function CompactCandidateCard({
                 </div>
               )}
 
+              {(() => {
+                const infoItems: Array<{ label: string; value: string; ltr?: boolean }> = [];
+                if (!sourceHidden) {
+                  if (candidate.phone) infoItems.push({ label: t("الجوال", "Phone"), value: candidate.phone, ltr: true });
+                  if (candidate.whatsapp && candidate.whatsapp !== candidate.phone) {
+                    infoItems.push({ label: t("واتساب", "WhatsApp"), value: candidate.whatsapp, ltr: true });
+                  }
+                  if (candidate.email) infoItems.push({ label: t("البريد", "Email"), value: candidate.email, ltr: true });
+                  if (candidate.emergencyContactPhone) {
+                    infoItems.push({
+                      label: t("طوارئ", "Emergency"),
+                      value: [candidate.emergencyContactName, candidate.emergencyContactRelation, candidate.emergencyContactPhone]
+                        .filter(Boolean)
+                        .join(" • "),
+                    });
+                  }
+                }
+                if (candidate.maritalStatus) {
+                  infoItems.push({
+                    label: t("الحالة", "Marital"),
+                    value:
+                      candidate.childrenCount !== null && candidate.childrenCount !== undefined && candidate.childrenCount > 0
+                        ? `${candidate.maritalStatus} (${candidate.childrenCount})`
+                        : candidate.maritalStatus,
+                  });
+                }
+                if (candidate.passportExpiryDate) {
+                  infoItems.push({
+                    label: t("انتهاء الجواز", "Passport Exp."),
+                    value: candidate.passportExpiryDate,
+                    ltr: true,
+                  });
+                }
+                if (candidate.educationLevel) {
+                  infoItems.push({ label: t("التعليم", "Education"), value: candidate.educationLevel });
+                }
+                if (candidate.arabicLevel || candidate.englishLevel || candidate.otherLanguages) {
+                  infoItems.push({
+                    label: t("اللغات", "Languages"),
+                    value: [
+                      candidate.arabicLevel ? `${t("عربي", "AR")}: ${candidate.arabicLevel}` : "",
+                      candidate.englishLevel ? `${t("إنجليزي", "EN")}: ${candidate.englishLevel}` : "",
+                      candidate.otherLanguages || "",
+                    ]
+                      .filter(Boolean)
+                      .join(" • "),
+                  });
+                }
+                if (candidate.previousCountries) {
+                  infoItems.push({ label: t("دول العمل", "Prev. Countries"), value: candidate.previousCountries });
+                }
+                if (candidate.availabilityToTravel) {
+                  infoItems.push({ label: t("السفر", "Availability"), value: candidate.availabilityToTravel });
+                }
+                if (candidate.currentCountry || candidate.currentCity) {
+                  infoItems.push({
+                    label: t("السكن", "Location"),
+                    value: [candidate.currentCountry, candidate.currentCity].filter(Boolean).join(" — "),
+                  });
+                }
+                if (infoItems.length === 0 && !candidate.applicantNotes) return null;
+                return (
+                  <div className="rounded-lg border border-teal-100 bg-teal-50/35 px-2.5 py-2 space-y-1.5 text-[11px]">
+                    <div className="font-bold text-[#0F2933]">{t("بيانات التواصل والتقديم الذاتي", "Contact & Self-Intake Details")}</div>
+                    {infoItems.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1">
+                        {infoItems.map((it, i) => (
+                          <div key={i} className="truncate text-slate-700">
+                            <span className="font-semibold text-slate-500">{it.label}:</span>{" "}
+                            <span dir={it.ltr ? "ltr" : undefined} className={it.ltr ? "font-mono text-[#0F2933]" : "text-[#0F2933]"}>
+                              {it.value}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {candidate.applicantNotes && (
+                      <div className="text-slate-600 pt-1 border-t border-teal-100/70">
+                        <span className="font-semibold text-slate-500">{t("ملاحظات المرشح:", "Applicant Notes:")}</span>{" "}
+                        {candidate.applicantNotes}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {canManage && candidate.status !== "RESERVED" && candidate.status !== "HIRED" && (
                   <button

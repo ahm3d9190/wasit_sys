@@ -215,6 +215,39 @@ function purgeExpiredRejectedQrCandidates(store: ReturnType<typeof getStore>): n
   return before - store.candidates.length;
 }
 
+const EXTRA_CANDIDATE_ZOD_FIELDS = {
+  gender: z.enum(["FEMALE", "MALE"]).nullable().optional(),
+  placeOfBirth: z.string().trim().max(120).nullable().optional(),
+  maritalStatus: z.string().trim().max(60).nullable().optional(),
+  childrenCount: z.number().int().min(0).max(20).nullable().optional(),
+  phone: z.string().trim().max(40).nullable().optional(),
+  whatsapp: z.string().trim().max(40).nullable().optional(),
+  email: z.string().trim().email("صيغة البريد الإلكتروني غير صحيحة").or(z.literal("")).nullable().optional(),
+  currentCountry: z.string().trim().max(80).nullable().optional(),
+  currentCity: z.string().trim().max(100).nullable().optional(),
+  currentAddress: z.string().trim().max(260).nullable().optional(),
+  emergencyContactName: z.string().trim().max(120).nullable().optional(),
+  emergencyContactRelation: z.string().trim().max(60).nullable().optional(),
+  emergencyContactPhone: z.string().trim().max(40).nullable().optional(),
+  passportIssueDate: z.string().trim().max(30).nullable().optional(),
+  passportExpiryDate: z.string().trim().max(30).nullable().optional(),
+  passportIssuePlace: z.string().trim().max(100).nullable().optional(),
+  secondaryProfession: z.string().trim().max(120).nullable().optional(),
+  previousCountries: z.string().trim().max(200).nullable().optional(),
+  educationLevel: z.string().trim().max(80).nullable().optional(),
+  availabilityToTravel: z.string().trim().max(60).nullable().optional(),
+  hasDrivingLicense: z.boolean().optional(),
+  arabicLevel: z.string().trim().max(60).nullable().optional(),
+  englishLevel: z.string().trim().max(60).nullable().optional(),
+  otherLanguages: z.string().trim().max(160).nullable().optional(),
+  applicantNotes: z.string().trim().max(1500).nullable().optional(),
+};
+
+function cleanNullableStr(val: string | null | undefined): string | null {
+  const s = typeof val === "string" ? val.trim() : "";
+  return s ? s : null;
+}
+
 export function registerCandidateRoutes(router: express.Router): void {
   try {
     const bootStore = getStore();
@@ -527,6 +560,8 @@ export function registerCandidateRoutes(router: express.Router): void {
         driveFileId: z.string().trim().max(200).nullable().optional(),
         driveWebViewLink: z.string().trim().max(500).nullable().optional(),
         driveAccountEmail: z.string().trim().max(200).nullable().optional(),
+        mergeSkills: z.boolean().optional(),
+        ...EXTRA_CANDIDATE_ZOD_FIELDS,
       });
       const parsedBody = schema.safeParse(req.body);
       if (!parsedBody.success) {
@@ -577,7 +612,11 @@ export function registerCandidateRoutes(router: express.Router): void {
         d.hasVideo !== undefined && d.hasVideo !== null
           ? d.hasVideo
           : Boolean(extracted.hasVideo);
-      const skills = d.skills && d.skills.length > 0 ? d.skills : extracted.skills;
+      const skills = d.skills && d.skills.length > 0
+        ? (d.mergeSkills
+            ? Array.from(new Set([...(extracted.skills || []), ...d.skills])).slice(0, 30)
+            : d.skills)
+        : extracted.skills;
       const expectedSalarySar =
         d.expectedSalarySar !== undefined && d.expectedSalarySar !== null
           ? d.expectedSalarySar
@@ -675,7 +714,31 @@ export function registerCandidateRoutes(router: express.Router): void {
         heightCm: d.heightCm !== undefined ? d.heightCm : extracted.heightCm,
         weightKg: d.weightKg !== undefined ? d.weightKg : extracted.weightKg,
         cvSource,
-        email: extracted.email || null,
+        email: cleanNullableStr(d.email) || extracted.email || null,
+        phone: cleanNullableStr(d.phone) || extracted.phone || null,
+        whatsapp: cleanNullableStr(d.whatsapp) || cleanNullableStr(d.phone) || extracted.phone || null,
+        gender: d.gender ?? null,
+        placeOfBirth: cleanNullableStr(d.placeOfBirth),
+        maritalStatus: cleanNullableStr(d.maritalStatus),
+        childrenCount: d.childrenCount ?? null,
+        currentCountry: cleanNullableStr(d.currentCountry),
+        currentCity: cleanNullableStr(d.currentCity),
+        currentAddress: cleanNullableStr(d.currentAddress),
+        emergencyContactName: cleanNullableStr(d.emergencyContactName),
+        emergencyContactRelation: cleanNullableStr(d.emergencyContactRelation),
+        emergencyContactPhone: cleanNullableStr(d.emergencyContactPhone),
+        passportIssueDate: cleanNullableStr(d.passportIssueDate),
+        passportExpiryDate: cleanNullableStr(d.passportExpiryDate),
+        passportIssuePlace: cleanNullableStr(d.passportIssuePlace),
+        secondaryProfession: cleanNullableStr(d.secondaryProfession),
+        previousCountries: cleanNullableStr(d.previousCountries),
+        educationLevel: cleanNullableStr(d.educationLevel),
+        availabilityToTravel: cleanNullableStr(d.availabilityToTravel),
+        hasDrivingLicense: Boolean(d.hasDrivingLicense),
+        arabicLevel: cleanNullableStr(d.arabicLevel),
+        englishLevel: cleanNullableStr(d.englishLevel),
+        otherLanguages: cleanNullableStr(d.otherLanguages),
+        applicantNotes: cleanNullableStr(d.applicantNotes),
         hasVideo,
         internalInterviewScore: null,
         internalInterviewNotes: null,
@@ -777,6 +840,7 @@ export function registerCandidateRoutes(router: express.Router): void {
         medicalStatus: z.enum(["PENDING", "FIT", "UNFIT"]).nullable().optional(),
         cvMarkdown: z.string().max(40000).optional(),
         cvFile: cvAttachmentSchema.nullable().optional(),
+        ...EXTRA_CANDIDATE_ZOD_FIELDS,
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) throw new ValidationError("بيانات المرشح غير مكتملة أو غير صالحة");
@@ -901,6 +965,31 @@ export function registerCandidateRoutes(router: express.Router): void {
         heightCm: parsed.data.heightCm ?? null,
         weightKg: parsed.data.weightKg ?? null,
         cvSource: parsed.data.cvSource,
+        email: cleanNullableStr(parsed.data.email),
+        phone: cleanNullableStr(parsed.data.phone),
+        whatsapp: cleanNullableStr(parsed.data.whatsapp) || cleanNullableStr(parsed.data.phone),
+        gender: parsed.data.gender ?? null,
+        placeOfBirth: cleanNullableStr(parsed.data.placeOfBirth),
+        maritalStatus: cleanNullableStr(parsed.data.maritalStatus),
+        childrenCount: parsed.data.childrenCount ?? null,
+        currentCountry: cleanNullableStr(parsed.data.currentCountry),
+        currentCity: cleanNullableStr(parsed.data.currentCity),
+        currentAddress: cleanNullableStr(parsed.data.currentAddress),
+        emergencyContactName: cleanNullableStr(parsed.data.emergencyContactName),
+        emergencyContactRelation: cleanNullableStr(parsed.data.emergencyContactRelation),
+        emergencyContactPhone: cleanNullableStr(parsed.data.emergencyContactPhone),
+        passportIssueDate: cleanNullableStr(parsed.data.passportIssueDate),
+        passportExpiryDate: cleanNullableStr(parsed.data.passportExpiryDate),
+        passportIssuePlace: cleanNullableStr(parsed.data.passportIssuePlace),
+        secondaryProfession: cleanNullableStr(parsed.data.secondaryProfession),
+        previousCountries: cleanNullableStr(parsed.data.previousCountries),
+        educationLevel: cleanNullableStr(parsed.data.educationLevel),
+        availabilityToTravel: cleanNullableStr(parsed.data.availabilityToTravel),
+        hasDrivingLicense: Boolean(parsed.data.hasDrivingLicense),
+        arabicLevel: cleanNullableStr(parsed.data.arabicLevel),
+        englishLevel: cleanNullableStr(parsed.data.englishLevel),
+        otherLanguages: cleanNullableStr(parsed.data.otherLanguages),
+        applicantNotes: cleanNullableStr(parsed.data.applicantNotes),
         hasVideo: parsed.data.hasVideo,
         internalInterviewScore: null,
         internalInterviewNotes: null,
@@ -982,6 +1071,7 @@ export function registerCandidateRoutes(router: express.Router): void {
         status: z
           .enum(["UNDER_REVIEW", "AVAILABLE_FOR_MATCHING", "REJECTED_INTERNALLY", "WITHDRAWN"])
           .optional(),
+        ...EXTRA_CANDIDATE_ZOD_FIELDS,
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) throw new ValidationError("بيانات تعديل المرشح غير صالحة");
@@ -1075,6 +1165,31 @@ export function registerCandidateRoutes(router: express.Router): void {
       }
       if (d.hasVideo !== undefined) cand.hasVideo = d.hasVideo;
       if (d.medicalStatus !== undefined) cand.medicalStatus = d.medicalStatus;
+      if (d.gender !== undefined) cand.gender = d.gender;
+      if (d.placeOfBirth !== undefined) cand.placeOfBirth = cleanNullableStr(d.placeOfBirth);
+      if (d.maritalStatus !== undefined) cand.maritalStatus = cleanNullableStr(d.maritalStatus);
+      if (d.childrenCount !== undefined) cand.childrenCount = d.childrenCount;
+      if (d.phone !== undefined) cand.phone = cleanNullableStr(d.phone);
+      if (d.whatsapp !== undefined) cand.whatsapp = cleanNullableStr(d.whatsapp);
+      if (d.email !== undefined) cand.email = cleanNullableStr(d.email);
+      if (d.currentCountry !== undefined) cand.currentCountry = cleanNullableStr(d.currentCountry);
+      if (d.currentCity !== undefined) cand.currentCity = cleanNullableStr(d.currentCity);
+      if (d.currentAddress !== undefined) cand.currentAddress = cleanNullableStr(d.currentAddress);
+      if (d.emergencyContactName !== undefined) cand.emergencyContactName = cleanNullableStr(d.emergencyContactName);
+      if (d.emergencyContactRelation !== undefined) cand.emergencyContactRelation = cleanNullableStr(d.emergencyContactRelation);
+      if (d.emergencyContactPhone !== undefined) cand.emergencyContactPhone = cleanNullableStr(d.emergencyContactPhone);
+      if (d.passportIssueDate !== undefined) cand.passportIssueDate = cleanNullableStr(d.passportIssueDate);
+      if (d.passportExpiryDate !== undefined) cand.passportExpiryDate = cleanNullableStr(d.passportExpiryDate);
+      if (d.passportIssuePlace !== undefined) cand.passportIssuePlace = cleanNullableStr(d.passportIssuePlace);
+      if (d.secondaryProfession !== undefined) cand.secondaryProfession = cleanNullableStr(d.secondaryProfession);
+      if (d.previousCountries !== undefined) cand.previousCountries = cleanNullableStr(d.previousCountries);
+      if (d.educationLevel !== undefined) cand.educationLevel = cleanNullableStr(d.educationLevel);
+      if (d.availabilityToTravel !== undefined) cand.availabilityToTravel = cleanNullableStr(d.availabilityToTravel);
+      if (d.hasDrivingLicense !== undefined) cand.hasDrivingLicense = d.hasDrivingLicense;
+      if (d.arabicLevel !== undefined) cand.arabicLevel = cleanNullableStr(d.arabicLevel);
+      if (d.englishLevel !== undefined) cand.englishLevel = cleanNullableStr(d.englishLevel);
+      if (d.otherLanguages !== undefined) cand.otherLanguages = cleanNullableStr(d.otherLanguages);
+      if (d.applicantNotes !== undefined) cand.applicantNotes = cleanNullableStr(d.applicantNotes);
       if (d.status !== undefined && cand.status !== "RESERVED" && cand.status !== "HIRED") {
         cand.status = d.status;
       }

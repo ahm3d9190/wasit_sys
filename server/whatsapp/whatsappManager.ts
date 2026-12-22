@@ -34,6 +34,7 @@ import type {
 const logger = pino({ level: "silent" });
 const activeSockets = new Map<string, WASocket>();
 const manualDisconnects = new Set<string>();
+const manuallyEndedSockets = new WeakSet<WASocket>();
 
 export interface MockWhatsAppTransport {
   mode: "MOCK";
@@ -394,13 +395,13 @@ export async function connectWhatsAppAccount(
 
   const existingSock = activeSockets.get(accountId);
   if (existingSock) {
-    manualDisconnects.add(accountId);
+    manuallyEndedSockets.add(existingSock);
+    activeSockets.delete(accountId);
     try {
       existingSock.end(undefined);
     } catch {
       // ignore close errors
     }
-    activeSockets.delete(accountId);
   }
 
   const sessionDir = getSessionDir(accountId);
@@ -440,8 +441,10 @@ export async function connectWhatsAppAccount(
 
   activeSockets.set(accountId, sock);
 
+  const isStaleSocket = () => activeSockets.get(accountId) !== sock;
+
   sock.ev.on("creds.update", async () => {
-    if (manualDisconnects.has(accountId)) return;
+    if (isStaleSocket() || manuallyEndedSockets.has(sock) || manualDisconnects.has(accountId)) return;
     try {
       fs.mkdirSync(sessionDir, { recursive: true });
       await saveCreds();
@@ -453,6 +456,7 @@ export async function connectWhatsAppAccount(
   let pairingRequested = false;
 
   sock.ev.on("connection.update", async (update) => {
+    if (isStaleSocket()) return;
     const storeNow = getStore();
     const acc = (storeNow.whatsappAccounts || []).find((a) => a.id === accountId);
     if (!acc) return;
@@ -501,6 +505,10 @@ export async function connectWhatsAppAccount(
     }
 
     if (update.connection === "close") {
+      const wasManuallyEnded = manuallyEndedSockets.has(sock);
+      if (isStaleSocket() || wasManuallyEnded) {
+        return;
+      }
       activeSockets.delete(accountId);
       const statusCode = (update.lastDisconnect?.error as { output?: { statusCode?: number } })?.output
         ?.statusCode;
@@ -514,12 +522,7 @@ export async function connectWhatsAppAccount(
         acc.pairingCode = null;
         if (isLoggedOut) {
           try {
-            try {
-    fs.rmSync(getSessionDir(accountId), { recursive: true, force: true });
-    fs.mkdirSync(getSessionDir(accountId), { recursive: true });
-  } catch {
-    // ignore cleanup errors
-  }
+            fs.rmSync(getSessionDir(accountId), { recursive: true, force: true });
             fs.mkdirSync(getSessionDir(accountId), { recursive: true });
           } catch {
             // ignore cleanup errors
@@ -541,6 +544,7 @@ export async function connectWhatsAppAccount(
   });
 
   sock.ev.on("messages.upsert", (upsert) => {
+    if (isStaleSocket()) return;
     if (!upsert.messages || upsert.messages.length === 0) return;
     let changed = false;
     for (const m of upsert.messages) {
@@ -673,6 +677,8 @@ export async function disconnectWhatsAppAccount(accountId: string): Promise<void
   manualDisconnects.add(accountId);
   const sock = activeSockets.get(accountId);
   if (sock) {
+    manuallyEndedSockets.add(sock);
+    activeSockets.delete(accountId);
     try {
       await sock.logout();
     } catch {
@@ -682,7 +688,6 @@ export async function disconnectWhatsAppAccount(accountId: string): Promise<void
         // ignore
       }
     }
-    activeSockets.delete(accountId);
   }
   try {
     fs.rmSync(getSessionDir(accountId), { recursive: true, force: true });
