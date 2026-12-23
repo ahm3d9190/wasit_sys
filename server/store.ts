@@ -501,6 +501,71 @@ function resolveRecoveryPassword(envVar: "DEFAULT_OWNER_PASSWORD" | "DEFAULT_GM_
   return "Wasit@2026!";
 }
 
+export function ensureDefaultWhatsAppState(store: DatabaseState): boolean {
+  let repaired = false;
+  if (!Array.isArray(store.whatsappAccounts) || store.whatsappAccounts.length === 0) {
+    store.whatsappAccounts = [
+      {
+        id: "wa-main-01",
+        label: "#01 الحساب الرسمي الرئيسي",
+        department: "خدمة العملاء والتنسيق",
+        phoneNumber: null,
+        connectedPhone: null,
+        linkMethod: "QR",
+        status: "DISCONNECTED",
+        qrDataUrl: null,
+        qrUpdatedAt: null,
+        pairingCode: null,
+        lastConnectedAt: null,
+        lastError: null,
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    repaired = true;
+  }
+  if (!Array.isArray(store.whatsappChats)) {
+    store.whatsappChats = [];
+    repaired = true;
+  }
+  if (!Array.isArray(store.whatsappMessages)) {
+    store.whatsappMessages = [];
+    repaired = true;
+  }
+  if (!Array.isArray(store.whatsappConversationMeta)) {
+    store.whatsappConversationMeta = [];
+    repaired = true;
+  }
+  if (!Array.isArray(store.whatsappInternalNotes)) {
+    store.whatsappInternalNotes = [];
+    repaired = true;
+  }
+  if (!Array.isArray(store.whatsappTemplates)) {
+    store.whatsappTemplates = [];
+    repaired = true;
+  }
+  if (!Array.isArray(store.whatsappPaymentPromises)) {
+    store.whatsappPaymentPromises = [];
+    repaired = true;
+  }
+  if (!Array.isArray(store.whatsappFollowupTasks)) {
+    store.whatsappFollowupTasks = [];
+    repaired = true;
+  }
+  if (!Array.isArray(store.whatsappBulkCampaigns)) {
+    store.whatsappBulkCampaigns = [];
+    repaired = true;
+  }
+  if (!Array.isArray(store.whatsappAutomationRules)) {
+    store.whatsappAutomationRules = [];
+    repaired = true;
+  }
+  if (!Array.isArray(store.whatsappScheduledMessages)) {
+    store.whatsappScheduledMessages = [];
+    repaired = true;
+  }
+  return repaired;
+}
+
 export function ensureManagerAccountIntegrity(store: DatabaseState): boolean {
   if (process.env.FRESH_OFFICE_SETUP === "true" && store.users.length === 0) {
     return false;
@@ -1727,7 +1792,7 @@ function createInitialSeedState(): DatabaseState {
       recipientPhoneE164: "+966551234567",
       recipientUserId: null,
       templateCode: "INTERVIEW_REMINDER",
-      safePreview: "تذكير بموعد مقابلة WhatsApp للعرض OFF-2026-201 — مكتب واسط التعاون للاستقدام",
+      safePreview: "تذكير بموعد مقابلة واتساب مع المرشحة ماريا كلارا سانتوس — مكتب وسيط التعاون للاستقدام",
       status: "SENT",
       attempts: 1,
       maxAttempts: 3,
@@ -2949,64 +3014,7 @@ export function getStore(): DatabaseState {
       if (pruneExpiredSessions(stateCache) > 0) {
         dirty = true;
       }
-      if (!Array.isArray(stateCache.whatsappAccounts) || stateCache.whatsappAccounts.length === 0) {
-        stateCache.whatsappAccounts = [
-          {
-            id: "wa-main-01",
-            label: "#01 الحساب الرسمي الرئيسي",
-            department: "خدمة العملاء والتنسيق",
-            phoneNumber: null,
-            connectedPhone: null,
-            linkMethod: "QR",
-            status: "DISCONNECTED",
-            qrDataUrl: null,
-            qrUpdatedAt: null,
-            pairingCode: null,
-            lastConnectedAt: null,
-            lastError: null,
-            createdAt: new Date().toISOString(),
-          },
-        ];
-        dirty = true;
-      }
-      if (!Array.isArray(stateCache.whatsappChats)) {
-        stateCache.whatsappChats = [];
-        dirty = true;
-      }
-      if (!Array.isArray(stateCache.whatsappMessages)) {
-        stateCache.whatsappMessages = [];
-        dirty = true;
-      }
-      if (!Array.isArray(stateCache.whatsappConversationMeta)) {
-        stateCache.whatsappConversationMeta = [];
-        dirty = true;
-      }
-      if (!Array.isArray(stateCache.whatsappInternalNotes)) {
-        stateCache.whatsappInternalNotes = [];
-        dirty = true;
-      }
-      if (!Array.isArray(stateCache.whatsappTemplates)) {
-        stateCache.whatsappTemplates = [];
-        dirty = true;
-      }
-      if (!Array.isArray(stateCache.whatsappPaymentPromises)) {
-        stateCache.whatsappPaymentPromises = [];
-        dirty = true;
-      }
-      if (!Array.isArray(stateCache.whatsappFollowupTasks)) {
-        stateCache.whatsappFollowupTasks = [];
-        dirty = true;
-      }
-      if (!Array.isArray(stateCache.whatsappBulkCampaigns)) {
-        stateCache.whatsappBulkCampaigns = [];
-        dirty = true;
-      }
-      if (!Array.isArray(stateCache.whatsappAutomationRules)) {
-        stateCache.whatsappAutomationRules = [];
-        dirty = true;
-      }
-      if (!Array.isArray(stateCache.whatsappScheduledMessages)) {
-        stateCache.whatsappScheduledMessages = [];
+      if (ensureDefaultWhatsAppState(stateCache)) {
         dirty = true;
       }
       if (!stateCache.botOperatingMode) {
@@ -3194,6 +3202,7 @@ export function getStore(): DatabaseState {
     }
   }
   stateCache = createInitialSeedState();
+  ensureDefaultWhatsAppState(stateCache);
   rebuildSessionIndex(stateCache);
   if (!isPostgresConfigured()) {
     saveStore();
@@ -3265,6 +3274,7 @@ export function hydrateStoreState(nextState: DatabaseState): void {
   if (nextState.office?.settings && !nextState.office.settings.securityOtp) {
     nextState.office.settings.securityOtp = { ...DEFAULT_OFFICE_SECURITY_OTP_SETTINGS };
   }
+  ensureDefaultWhatsAppState(nextState);
   stateCache = nextState;
   rebuildSessionIndex(stateCache);
 }

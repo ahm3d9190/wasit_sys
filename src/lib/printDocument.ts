@@ -3097,6 +3097,7 @@ export function buildCandidateProfilePrintHtml(params: {
     fullName: string;
     nationality: string;
     profession: string;
+    secondaryProfession?: string | null;
     age: number;
     religion: string;
     experienceYears: number;
@@ -3113,6 +3114,13 @@ export function buildCandidateProfilePrintHtml(params: {
     passportNumber: string;
     externalSource: string;
     cvMarkdown?: string | null;
+    serviceDeliveryType?: string | null;
+    arabicLevel?: string | null;
+    englishLevel?: string | null;
+    educationLevel?: string | null;
+    availabilityToTravel?: string | null;
+    hasDrivingLicense?: boolean;
+    portfolioCount?: number;
   };
   mode?: "CLIENT_SAFE" | "INTERNAL_FULL";
   hideSponsorDetails?: boolean;
@@ -3123,26 +3131,56 @@ export function buildCandidateProfilePrintHtml(params: {
   const { candidate, mode = "CLIENT_SAFE", hideSponsorDetails = false, office, showStamp = true, lang } = params;
   const isAr = lang === "ar";
   const isInternal = mode === "INTERNAL_FULL";
+  const isBeauty = /تجميل|كوافير|صالون|مناكير|منيكير|بديكير|أظافر|اظافر|تقليم|مكياج|شعر|حلاق|مساج|سبا|حناء|رموش|حواجب|بشرة|beauty|salon|beautician|hair|nail|manicure|pedicure|makeup|spa|massage|henna|lash|brow|barber/i.test(
+    `${candidate.profession || ""} ${candidate.secondaryProfession || ""}`
+  );
+  const serviceLabel =
+    candidate.serviceDeliveryType === "HOME_SERVICE"
+      ? isAr
+        ? "خدمة منزلية (Home Service)"
+        : "Home Service"
+      : candidate.serviceDeliveryType === "SALON_ONLY"
+        ? isAr
+          ? "داخل الصالون فقط"
+          : "Salon Only"
+        : candidate.serviceDeliveryType === "MULTI"
+          ? isAr
+            ? "متعدد (صالون + خدمة منزلية)"
+            : "Multi (Salon + Home Service)"
+          : "";
+
+  const clientDisplayRef = isInternal ? candidate.code : "";
 
   const candQrSlots = buildDocumentQrSlots({
     office,
     docKind: "candidateProposal",
-    docCode: candidate.code,
-    referencePayload: JSON.stringify({
-      type: isInternal ? "WASIT_CANDIDATE_INTERNAL" : "WASIT_CANDIDATE_PROPOSAL",
-      code: candidate.code,
-      nationality: candidate.nationality,
-      profession: candidate.profession,
-      office: office?.nameEn || "WASIT AL TAOUN",
-      date: new Date().toISOString().slice(0, 10),
-    }),
-    label: candidate.code,
+    docCode: clientDisplayRef,
+    referencePayload: JSON.stringify(
+      isInternal
+        ? {
+            type: "WASIT_CANDIDATE_INTERNAL",
+            code: candidate.code,
+            nationality: candidate.nationality,
+            profession: candidate.profession,
+            office: office?.nameEn || "WASIT AL TAOUN",
+            date: new Date().toISOString().slice(0, 10),
+          }
+        : {
+            type: "WASIT_CANDIDATE_PROPOSAL",
+            name: candidate.fullName,
+            nationality: candidate.nationality,
+            profession: candidate.profession,
+            office: office?.nameEn || "WASIT AL TAOUN",
+            date: new Date().toISOString().slice(0, 10),
+          }
+    ),
+    label: isInternal ? candidate.code : isAr ? "ملف معتمد" : "Verified",
     compactSizeOverride: 82,
   });
 
   const passportDisplayHtml = isInternal
     ? `<span class="mono" dir="ltr" style="font-weight:700;color:#17243A;">${escapeHtml(candidate.passportNumber || "••••")}</span>`
-    : `<span style="color:#64748B;">${isAr ? "محجوب تلقائياً (نسخة آمنة للعميل)" : "Strictly Masked (Client-Safe Copy)"}</span>`;
+    : `<span style="color:#64748B;">${isAr ? "محجوب تلقائياً (خصوصية المرشح)" : "Strictly Masked"}</span>`;
 
   const sourceDisplayHtml =
     isInternal && !hideSponsorDetails
@@ -3153,23 +3191,108 @@ export function buildCandidateProfilePrintHtml(params: {
               ? "محجوب وفق صلاحية المستخدم"
               : "Masked by User Permission"
             : isAr
-              ? "محجوب تلقائياً (نسخة آمنة للعميل)"
-              : "Strictly Masked (Client-Safe Copy)"
+              ? "محجوب تلقائياً (خصوصية المكتب)"
+              : "Strictly Masked"
         }</span>`;
 
-  // Render clean, escaped CV Markdown bullet lines when available (max 14 lines to keep A4 single-page compact)
+  const strengths: string[] = [];
+  if (candidate.gccExperience) {
+    strengths.push(isAr ? "خبرة عملية سابقة في دول الخليج" : "Prior GCC work experience");
+  }
+  if ((candidate.experienceYears || 0) >= 3) {
+    strengths.push(
+      isAr
+        ? `خبرة عملية قوية (${candidate.experienceYears} سنوات)`
+        : `Strong practical experience (${candidate.experienceYears} yrs)`
+    );
+  }
+  if (candidate.arabicLevel === "ممتاز" || candidate.arabicLevel === "جيد") {
+    strengths.push(isAr ? `تواصل جيد باللغة العربية (${candidate.arabicLevel})` : "Good Arabic communication");
+  }
+  if (candidate.englishLevel === "ممتاز" || candidate.englishLevel === "جيد") {
+    strengths.push(isAr ? `تواصل جيد باللغة الإنجليزية (${candidate.englishLevel})` : "Good English communication");
+  }
+  if (candidate.hasDrivingLicense) {
+    strengths.push(isAr ? "رخصة قيادة سارية" : "Valid driving license");
+  }
+  if (candidate.availabilityToTravel === "فوراً") {
+    strengths.push(isAr ? "جاهزة للسفر والمباشرة فوراً" : "Ready to travel immediately");
+  }
+  if (isBeauty && serviceLabel) {
+    strengths.push(isAr ? `نطاق العمل: ${serviceLabel}` : `Service Type: ${serviceLabel}`);
+  }
+  if (candidate.internalInterviewScore !== null && candidate.internalInterviewScore >= 80) {
+    strengths.push(
+      isAr
+        ? `تقييم مقابلة داخلية متميز (${candidate.internalInterviewScore}/100)`
+        : `High internal interview score (${candidate.internalInterviewScore}/100)`
+    );
+  }
+
+  const strengthsHtml =
+    strengths.length > 0
+      ? `<div style="margin-top:10px;border:1px solid #99F6E4;border-radius:8px;padding:8px 10px;background:#F0FDFA;">
+          <div style="font-size:11px;font-weight:800;color:#0F766E;margin-bottom:5px;">
+            ${isAr ? "أبرز نقاط القوة والتوافق مع متطلبات العميل" : "Key Strengths & Client Fit"}
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            ${strengths
+              .map(
+                (pt) =>
+                  `<span style="display:inline-block;padding:2px 8px;border-radius:6px;background:#FFFFFF;border:1px solid #CCFBF1;color:#0F2933;font-size:10px;font-weight:700;">✓ ${escapeHtml(pt)}</span>`
+              )
+              .join("")}
+          </div>
+        </div>`
+      : "";
+
+  const portfolioCount = candidate.portfolioCount || 0;
+  const portfolioHtml =
+    portfolioCount > 0 || candidate.hasVideo
+      ? `<div style="margin-top:10px;border:1px solid #C7D2FE;border-radius:8px;padding:8px 10px;background:#EEF2FF;">
+          <div style="font-size:11px;font-weight:800;color:#3730A3;margin-bottom:4px;">
+            ${isAr ? "الأعمال السابقة والمرفقات التعريفية" : "Previous Work Portfolio & Intro Media"}
+          </div>
+          <div style="font-size:10.5px;color:#312E81;line-height:1.5;">
+            ${
+              portfolioCount > 0
+                ? isAr
+                  ? `• يتوفر عدد (${portfolioCount}) صور/مقاطع فيديو لأعمال سابقة معتمدة — متاحة للعرض الفوري عبر فريقنا.`
+                  : `• ${portfolioCount} verified previous work photo(s)/video(s) available upon request.`
+                : ""
+            }
+            ${
+              candidate.hasVideo
+                ? `${portfolioCount > 0 ? "<br/>" : ""}${
+                    isAr
+                      ? "• يتوفر فيديو تعريفي للمرشح/المرشحة جاهز للمشاركة."
+                      : "• An introductory video is available for client review."
+                  }`
+                : ""
+            }
+          </div>
+        </div>`
+      : "";
+
+  // Render clean, escaped CV Markdown bullet lines when available (max 14 lines)
   const cvBulletLines = (candidate.cvMarkdown || "")
     .split("\n")
     .map((l) => l.trim())
     .filter((l) => l.startsWith("- ") || l.startsWith("### "))
-    .filter((l) => !/(?:جواز|passport|مصدر|agency|source)/i.test(l) || isInternal)
+    .filter(
+      (l) =>
+        isInternal ||
+        !/(?:جواز|passport|مصدر|agency|source|هاتف|جوال|واتساب|phone|whatsapp|mobile|email|بريد|طوارئ|emergency|CND-|EXT-|REQ-|CLI-)/i.test(
+          l
+        )
+    )
     .slice(0, 14);
 
   const cvHighlightsHtml =
     cvBulletLines.length > 0
       ? `<div style="margin-top:10px;border:1px solid #E2E8F0;border-radius:8px;padding:8px 10px;background:#F8FAFC;">
           <div style="font-size:11px;font-weight:800;color:#17243A;margin-bottom:5px;border-bottom:1px solid #E2E8F0;padding-bottom:3px;">
-            ${isAr ? "ملخص السيرة الذاتية المفرّغة" : "Parsed CV Highlights"}
+            ${isAr ? "ملخص السيرة والخبرات" : "Experience & CV Highlights"}
           </div>
           <div style="font-size:10.5px;line-height:1.5;color:#334155;">
             ${cvBulletLines
@@ -3190,7 +3313,7 @@ export function buildCandidateProfilePrintHtml(params: {
         ${isAr ? "نسخة داخلية كاملة — للاستخدام الإداري فقط" : "INTERNAL FULL COPY — STAFF USE ONLY"}
       </div>`
     : `<div style="display:inline-block;margin-bottom:8px;padding:3px 9px;border-radius:6px;background:#ECFDF5;border:1px solid #10B981;color:#065F46;font-size:10px;font-weight:800;">
-        ${isAr ? "نسخة آمنة للعميل — البيانات الحساسة ومصدر السيرة محجوبة" : "CLIENT-SAFE COPY — PASSPORT & EXTERNAL SOURCE MASKED"}
+        ${isAr ? "ملف ترشيح معتمد للعميل — البيانات الشخصية الحساسة محمية" : "APPROVED CLIENT PROFILE — PRIVACY PROTECTED"}
       </div>`;
 
   const bodyHtml = `
@@ -3199,9 +3322,9 @@ export function buildCandidateProfilePrintHtml(params: {
         ${buildHeaderHtml({
           office,
           lang,
-          docTitleAr: isInternal ? "ملف المرشح الكامل (نسخة داخلية)" : "ملف سيرة مرشح معتمد (نسخة العميل)",
-          docTitleEn: isInternal ? "Internal Full Candidate File" : "Approved Candidate Profile Sheet (Client-Safe)",
-          docCode: candidate.code,
+          docTitleAr: isInternal ? "ملف المرشح الكامل (نسخة داخلية)" : "ملف سيرة مرشح معتمد",
+          docTitleEn: isInternal ? "Internal Full Candidate File" : "Approved Candidate Profile",
+          docCode: isInternal ? candidate.code : "",
           headerQrHtml: candQrSlots.headerQrHtml,
         })}
 
@@ -3209,7 +3332,7 @@ export function buildCandidateProfilePrintHtml(params: {
 
         <div class="info-grid">
           <div>
-            <div class="info-item-label">${isAr ? "اسم المرشح" : "Full Name"}</div>
+            <div class="info-item-label">${isAr ? "الاسم الكامل" : "Full Name"}</div>
             <div class="info-item-value">${escapeHtml(candidate.fullName)}</div>
           </div>
           <div>
@@ -3224,37 +3347,66 @@ export function buildCandidateProfilePrintHtml(params: {
             <div class="info-item-label">${isAr ? "الخبرة العملية" : "Experience"}</div>
             <div class="info-item-value"><span class="mono" dir="ltr">${candidate.experienceYears}</span> ${isAr ? "سنوات" : "yrs"} ${candidate.gccExperience ? (isAr ? "(خبرة خليجية)" : "(GCC)") : ""}</div>
           </div>
+          ${
+            isBeauty && serviceLabel
+              ? `<div>
+                  <div class="info-item-label">${isAr ? "نوع الخدمة (قطاع التجميل)" : "Service Delivery Type"}</div>
+                  <div class="info-item-value" style="color:#0F766E;">${escapeHtml(serviceLabel)}</div>
+                </div>`
+              : ""
+          }
           <div>
-            <div class="info-item-label">${isAr ? "التقييم الطبي والوضع الحالي" : "Medical & Status"}</div>
-            <div class="info-item-value">${escapeHtml(localizeStatus(candidate.medicalStatus, lang))} · ${escapeHtml(localizeStatus(candidate.status, lang))}</div>
+            <div class="info-item-label">${isAr ? "الجاهزية للسفر / التعليم" : "Availability / Education"}</div>
+            <div class="info-item-value">${escapeHtml(candidate.availabilityToTravel || "—")} · ${escapeHtml(candidate.educationLevel || "—")}</div>
           </div>
           <div>
             <div class="info-item-label">${isAr ? "الراتب المتوقع" : "Expected Salary"}</div>
-            <div class="info-item-value mono" dir="ltr">${candidate.expectedSalarySar !== null ? escapeHtml(fmtSar(candidate.expectedSalarySar, lang)) : (isAr ? "محجوب" : "Masked")}</div>
+            <div class="info-item-value mono" dir="ltr">${candidate.expectedSalarySar !== null ? escapeHtml(fmtSar(candidate.expectedSalarySar, lang)) : (isAr ? "عند التنسيق" : "Upon Request")}</div>
           </div>
-          <div>
-            <div class="info-item-label">${isAr ? "رقم جواز السفر" : "Passport Number"}</div>
-            <div class="info-item-value">${passportDisplayHtml}</div>
-          </div>
-          <div>
-            <div class="info-item-label">${isAr ? "المكتب الخارجي / المصدر" : "External Agency Source"}</div>
-            <div class="info-item-value">${sourceDisplayHtml}</div>
-          </div>
+          ${
+            isInternal
+              ? `<div>
+                  <div class="info-item-label">${isAr ? "التقييم الطبي والوضع الحالي" : "Medical & Status"}</div>
+                  <div class="info-item-value">${escapeHtml(localizeStatus(candidate.medicalStatus, lang))} · ${escapeHtml(localizeStatus(candidate.status, lang))}</div>
+                </div>
+                <div>
+                  <div class="info-item-label">${isAr ? "رقم جواز السفر" : "Passport Number"}</div>
+                  <div class="info-item-value">${passportDisplayHtml}</div>
+                </div>
+                <div>
+                  <div class="info-item-label">${isAr ? "المكتب الخارجي / المصدر" : "External Agency Source"}</div>
+                  <div class="info-item-value">${sourceDisplayHtml}</div>
+                </div>`
+              : ""
+          }
         </div>
 
-        <table>
+        ${strengthsHtml}
+
+        <table style="margin-top:10px;">
           <tbody>
             <tr>
               <td style="width:28%;font-weight:700;background:#F8FAFC;">${isAr ? "المهارات" : "Key Skills"}</td>
               <td>${escapeHtml(candidate.skills?.join("، ") || "—")}</td>
             </tr>
             <tr>
+              <td style="font-weight:700;background:#F8FAFC;">${isAr ? "اللغات" : "Languages"}</td>
+              <td>${escapeHtml(
+                [
+                  candidate.arabicLevel ? `${isAr ? "العربية" : "Arabic"}: ${candidate.arabicLevel}` : "",
+                  candidate.englishLevel ? `${isAr ? "الإنجليزية" : "English"}: ${candidate.englishLevel}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" | ") || "—"
+              )}</td>
+            </tr>
+            <tr>
               <td style="font-weight:700;background:#F8FAFC;">${isAr ? "الطول / الوزن" : "Height / Weight"}</td>
               <td class="mono" dir="ltr">${candidate.heightCm || "—"} cm / ${candidate.weightKg || "—"} kg</td>
             </tr>
             <tr>
-              <td style="font-weight:700;background:#F8FAFC;">${isAr ? "فيديو تعريفي / المقابلة الداخلية" : "Intro Video & Internal Score"}</td>
-              <td>${candidate.hasVideo ? (isAr ? "يتوفر فيديو تعريفي" : "Intro Video Available") : (isAr ? "لا يوجد فيديو" : "No Video")} · <span class="mono" dir="ltr" style="font-weight:700;color:#0F766E;">${candidate.internalInterviewScore !== null ? `${candidate.internalInterviewScore}/100` : "—"}</span></td>
+              <td style="font-weight:700;background:#F8FAFC;">${isAr ? "فيديو تعريفي / المقابلة الداخلية" : "Intro Video & Evaluation"}</td>
+              <td>${candidate.hasVideo ? (isAr ? "يتوفر فيديو تعريفي" : "Intro Video Available") : (isAr ? "غير مرفق" : "Not attached")} · <span class="mono" dir="ltr" style="font-weight:700;color:#0F766E;">${candidate.internalInterviewScore !== null ? `${candidate.internalInterviewScore}/100` : "—"}</span></td>
             </tr>
             ${
               candidate.internalInterviewNotes
@@ -3264,6 +3416,7 @@ export function buildCandidateProfilePrintHtml(params: {
           </tbody>
         </table>
 
+        ${portfolioHtml}
         ${cvHighlightsHtml}
 
         <div class="print-bottom-block">
@@ -3282,7 +3435,7 @@ export function buildCandidateProfilePrintHtml(params: {
   `;
 
   return wrapA4Document({
-    title: `${candidate.code} - ${candidate.fullName}`,
+    title: isInternal ? `${candidate.code} - ${candidate.fullName}` : candidate.fullName,
     lang,
     bodyHtml,
   });

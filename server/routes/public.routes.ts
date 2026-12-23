@@ -127,6 +127,7 @@ export function registerPublicRoutes(router: express.Router): void {
         expectedSalarySar: z.number().min(0).max(50000).optional().nullable(),
         availabilityToTravel: z.string().trim().max(60).optional().nullable(),
         hasDrivingLicense: z.boolean().default(false),
+        serviceDeliveryType: z.enum(["HOME_SERVICE", "SALON_ONLY", "MULTI"]).nullable().optional(),
         arabicLevel: z.string().trim().max(60).optional().nullable(),
         englishLevel: z.string().trim().max(60).optional().nullable(),
         otherLanguages: z.string().trim().max(160).optional().nullable(),
@@ -139,10 +140,10 @@ export function registerPublicRoutes(router: express.Router): void {
               fileName: z.string().trim().min(2).max(160),
               mimeType: z.string().trim().min(3),
               docType: z.string().trim().max(40).optional(),
-              contentBase64: z.string().min(4).max(8_000_000),
+              contentBase64: z.string().min(4).max(15_000_000),
             })
           )
-          .max(10)
+          .max(14)
           .default([]),
       });
 
@@ -177,6 +178,7 @@ export function registerPublicRoutes(router: express.Router): void {
           "EXPERIENCE_CERT",
           "DRIVING_LICENSE",
           "POLICE_CLEARANCE",
+          "PORTFOLIO",
           "VIDEO",
           "OTHER",
         ]);
@@ -289,6 +291,7 @@ export function registerPublicRoutes(router: express.Router): void {
         expectedSalarySar: d.expectedSalarySar ?? 1500,
         availabilityToTravel: d.availabilityToTravel || null,
         hasDrivingLicense: Boolean(d.hasDrivingLicense),
+        serviceDeliveryType: d.serviceDeliveryType ?? null,
         arabicLevel: d.arabicLevel || null,
         englishLevel: d.englishLevel || null,
         otherLanguages: d.otherLanguages || null,

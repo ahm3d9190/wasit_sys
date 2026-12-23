@@ -10,7 +10,7 @@ import makeWASocket, {
   useMultiFileAuthState,
   type WASocket,
 } from "@whiskeysockets/baileys";
-import { getActiveStorageDir, getStore, readDocumentBuffer, saveStore } from "../store.ts";
+import { ensureDefaultWhatsAppState, getActiveStorageDir, getStore, readDocumentBuffer, saveStore } from "../store.ts";
 import { broadcastDataChange } from "../sse.ts";
 import { recordEntityActivity } from "../helpers/domainHelpers.ts";
 import { emitDomainEvent } from "../services/wasitEventEngine.ts";
@@ -736,6 +736,7 @@ export function startOrOpenChatThread(params: {
   entityCode?: string | null;
 }): WhatsAppChatThread {
   const store = getStore();
+  ensureDefaultWhatsAppState(store);
   const accounts = store.whatsappAccounts || [];
   const chosenAccount =
     accounts.find((a) => a.id === params.accountId) ||

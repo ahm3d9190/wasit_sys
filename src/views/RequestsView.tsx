@@ -62,6 +62,10 @@ import {
 } from "../lib/printDocument.ts";
 import { RequestCard } from "../components/requests/RequestCard.tsx";
 import { STANDARD_PROFESSIONS, WORLD_NATIONALITIES } from "../shared/referenceCatalog.ts";
+import {
+  SERVICE_DELIVERY_TYPE_OPTIONS,
+  isBeautyOrSalonProfession,
+} from "../shared/candidateIntakeCatalog.ts";
 import { SmartCombobox } from "../components/ui/SmartCombobox.tsx";
 import { AddRequestProfessionModal } from "../components/requests/AddRequestProfessionModal.tsx";
 import { CandidateFullProfileModal } from "../components/candidates/CandidateWorkspaceExtras.tsx";
@@ -299,6 +303,7 @@ export function RequestsView({
         maxHeightCm: "",
         minWeightKg: "",
         maxWeightKg: "",
+        serviceDeliveryType: "" as "" | "HOME_SERVICE" | "SALON_ONLY" | "MULTI",
       },
     ],
   });
@@ -680,6 +685,9 @@ export function RequestsView({
             maxHeightCm: li.maxHeightCm ? Number(li.maxHeightCm) : null,
             minWeightKg: li.minWeightKg ? Number(li.minWeightKg) : null,
             maxWeightKg: li.maxWeightKg ? Number(li.maxWeightKg) : null,
+            serviceDeliveryType: isBeautyOrSalonProfession(li.profession)
+              ? li.serviceDeliveryType || null
+              : null,
           })),
         },
       });
@@ -2526,6 +2534,7 @@ export function RequestsView({
                         maxHeightCm: "",
                         minWeightKg: "",
                         maxWeightKg: "",
+                        serviceDeliveryType: "" as "" | "HOME_SERVICE" | "SALON_ONLY" | "MULTI",
                       },
                     ],
                   })
@@ -2555,6 +2564,36 @@ export function RequestsView({
                       />
                     </Field>
                   </div>
+                  {isBeautyOrSalonProfession(li.profession) && (
+                    <div className="col-span-2 sm:col-span-6 rounded-lg border border-teal-200 bg-teal-50/70 p-2.5 space-y-1.5">
+                      <div className="text-[11px] font-bold text-[#0F2933]">
+                        {t("نوع الخدمة المطلوبة (خاص بقطاع الصالونات والتجميل)", "Required Service Type (Beauty & Salon)")}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                        {SERVICE_DELIVERY_TYPE_OPTIONS.map((opt) => {
+                          const selected = li.serviceDeliveryType === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => {
+                                const copy = [...newReq.lineItems];
+                                copy[idx].serviceDeliveryType = selected ? "" : opt.value;
+                                setNewReq({ ...newReq, lineItems: copy });
+                              }}
+                              className={`rounded-lg border px-2.5 py-1.5 text-start text-[11px] font-bold transition cursor-pointer ${
+                                selected
+                                  ? "bg-teal-700 text-white border-teal-700"
+                                  : "bg-white text-slate-700 border-slate-200 hover:border-teal-400"
+                              }`}
+                            >
+                              {lang === "ar" ? opt.labelAr : opt.labelEn}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                   <div className="col-span-2">
                     <Field label={t("الجنسية", "Nationality")} required>
                       <SmartCombobox

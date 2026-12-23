@@ -187,21 +187,43 @@ export function buildClientSafeCandidateShareText(params: {
   officeName?: string | null;
   lang: "ar" | "en";
   hideFinancialAmounts?: boolean;
+  portfolioCount?: number;
 }): string {
-  const { candidate, officeName, lang, hideFinancialAmounts = false } = params;
+  const { candidate, officeName, lang, hideFinancialAmounts = false, portfolioCount = 0 } = params;
   const maskSalary = hideFinancialAmounts || Boolean(candidate.salaryMasked);
   const officeLabel = officeName?.trim() || (lang === "ar" ? "وسيط التعاون للاستقدام" : "WASIT Recruitment");
+  const isBeauty = /تجميل|كوافير|صالون|مناكير|منيكير|بديكير|أظافر|اظافر|تقليم|مكياج|شعر|حلاق|مساج|سبا|حناء|رموش|حواجب|بشرة|beauty|salon|beautician|hair|nail|manicure|pedicure|makeup|spa|massage|henna|lash|brow|barber/i.test(
+    `${candidate.profession || ""} ${candidate.secondaryProfession || ""}`
+  );
+  const serviceLabelAr =
+    candidate.serviceDeliveryType === "HOME_SERVICE"
+      ? "خدمة منزلية (Home Service)"
+      : candidate.serviceDeliveryType === "SALON_ONLY"
+        ? "داخل الصالون فقط"
+        : candidate.serviceDeliveryType === "MULTI"
+          ? "متعدد (صالون + خدمة منزلية)"
+          : "";
+  const serviceLabelEn =
+    candidate.serviceDeliveryType === "HOME_SERVICE"
+      ? "Home Service"
+      : candidate.serviceDeliveryType === "SALON_ONLY"
+        ? "Salon Only"
+        : candidate.serviceDeliveryType === "MULTI"
+          ? "Multi (Salon + Home Service)"
+          : "";
 
   if (lang === "ar") {
     const lines: string[] = [
-      `📋 *بطاقة عرض مرشح معتمد — ${officeLabel}*`,
-      `• *الكود المرجعي:* ${candidate.code}`,
+      `📋 *بطاقة ترشيح معتمدة — ${officeLabel}*`,
       `• *الاسم:* ${candidate.fullName}`,
       `• *المهنة:* ${candidate.profession}`,
       `• *الجنسية:* ${candidate.nationality}`,
       `• *العمر:* ${candidate.age} سنة | *الديانة:* ${candidate.religion}`,
       `• *سنوات الخبرة:* ${candidate.experienceYears} سنوات${candidate.gccExperience ? " (خبرة خليجية سابقة)" : ""}`,
     ];
+    if (isBeauty && serviceLabelAr) {
+      lines.push(`• *نوع الخدمة:* ${serviceLabelAr}`);
+    }
     if (!maskSalary && candidate.expectedSalarySar > 0) {
       lines.push(`• *الراتب المتوقع:* ${candidate.expectedSalarySar} ر.س`);
     }
@@ -212,29 +234,53 @@ export function buildClientSafeCandidateShareText(params: {
         }`
       );
     }
-    if (candidate.hasVideo) {
-      lines.push(`• *فيديو تعريفي:* متوفر عند الطلب`);
+    if (candidate.arabicLevel || candidate.englishLevel) {
+      const langs = [
+        candidate.arabicLevel ? `العربية: ${candidate.arabicLevel}` : "",
+        candidate.englishLevel ? `الإنجليزية: ${candidate.englishLevel}` : "",
+      ].filter(Boolean);
+      if (langs.length > 0) lines.push(`• *اللغات:* ${langs.join(" | ")}`);
+    }
+    if (candidate.availabilityToTravel) {
+      lines.push(`• *الجاهزية للسفر:* ${candidate.availabilityToTravel}`);
     }
     if (candidate.skills.length > 0) {
       lines.push(`• *المهارات:* ${candidate.skills.join("، ")}`);
     }
-    if (candidate.internalInterviewScore !== null) {
-      lines.push(`• *تقييم المقابلة الداخلية:* ${candidate.internalInterviewScore}/100`);
+    const strengths: string[] = [];
+    if (candidate.gccExperience) strengths.push("خبرة عملية سابقة في الخليج");
+    if (candidate.experienceYears >= 3) strengths.push(`خبرة قوية (${candidate.experienceYears} سنوات)`);
+    if (candidate.hasDrivingLicense) strengths.push("رخصة قيادة سارية");
+    if (candidate.availabilityToTravel === "فوراً") strengths.push("جاهزة للمباشرة والسفر فوراً");
+    if (candidate.internalInterviewScore !== null && candidate.internalInterviewScore >= 80) {
+      strengths.push(`اجتازت المقابلة الداخلية بتقييم (${candidate.internalInterviewScore}/100)`);
+    }
+    if (strengths.length > 0) {
+      lines.push(`• *أبرز نقاط القوة:* ${strengths.join(" • ")}`);
+    }
+    if (candidate.hasVideo || portfolioCount > 0) {
+      const mediaNotes = [
+        portfolioCount > 0 ? `${portfolioCount} صور/مقاطع أعمال سابقة` : "",
+        candidate.hasVideo ? "فيديو تعريفي" : "",
+      ].filter(Boolean);
+      lines.push(`• *الأعمال السابقة والمرفقات:* متوفر (${mediaNotes.join(" + ")}) عند الطلب`);
     }
     lines.push("");
-    lines.push("يسعدنا تواصلكم لتنسيق المقابلة أو اعتماد الاختيار.");
+    lines.push("يسعدنا تواصلكم للاطلاع على الأعمال السابقة أو تنسيق المقابلة واعتماد الاختيار.");
     return lines.join("\n");
   }
 
   const linesEn: string[] = [
     `📋 *Approved Candidate Profile — ${officeLabel}*`,
-    `• *Reference:* ${candidate.code}`,
     `• *Name:* ${candidate.fullName}`,
     `• *Profession:* ${candidate.profession}`,
     `• *Nationality:* ${candidate.nationality}`,
     `• *Age:* ${candidate.age} yrs | *Religion:* ${candidate.religion}`,
     `• *Experience:* ${candidate.experienceYears} yrs${candidate.gccExperience ? " (Prior GCC Experience)" : ""}`,
   ];
+  if (isBeauty && serviceLabelEn) {
+    linesEn.push(`• *Service Type:* ${serviceLabelEn}`);
+  }
   if (!maskSalary && candidate.expectedSalarySar > 0) {
     linesEn.push(`• *Expected Salary:* ${candidate.expectedSalarySar} SAR`);
   }
@@ -245,17 +291,21 @@ export function buildClientSafeCandidateShareText(params: {
       }`
     );
   }
-  if (candidate.hasVideo) {
-    linesEn.push(`• *Intro Video:* Available upon request`);
-  }
   if (candidate.skills.length > 0) {
     linesEn.push(`• *Skills:* ${candidate.skills.join(", ")}`);
   }
   if (candidate.internalInterviewScore !== null) {
     linesEn.push(`• *Internal Evaluation:* ${candidate.internalInterviewScore}/100`);
   }
+  if (candidate.hasVideo || portfolioCount > 0) {
+    const mediaNotesEn = [
+      portfolioCount > 0 ? `${portfolioCount} previous work item(s)` : "",
+      candidate.hasVideo ? "intro video" : "",
+    ].filter(Boolean);
+    linesEn.push(`• *Portfolio & Media:* Available (${mediaNotesEn.join(" + ")}) upon request`);
+  }
   linesEn.push("");
-  linesEn.push("Please let us know if you would like to schedule an interview or proceed.");
+  linesEn.push("Please let us know if you would like to review previous work or schedule an interview.");
   return linesEn.join("\n");
 }
 

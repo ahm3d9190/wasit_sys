@@ -21,12 +21,16 @@ export const CANDIDATE_DOC_CHECKLIST: CandidateDocChecklistMeta[] = [
   },
   { docType: "POLICE_CLEARANCE", labelAr: "خلو السوابق", labelEn: "Police Clearance", isRequiredForProfession: () => false },
   { docType: "VIDEO", labelAr: "فيديو تعريفي", labelEn: "Intro Video", isRequiredForProfession: () => false },
+  { docType: "PORTFOLIO", labelAr: "الأعمال السابقة", labelEn: "Portfolio (Photos / Video)", isRequiredForProfession: () => false },
 ];
 
 export function classifyCandidateDocument(fileName: string, mimeType = ""): CandidateDocumentType {
   const name = (fileName || "").toLowerCase();
   const mime = (mimeType || "").toLowerCase();
 
+  if (/(portfolio|work[\s_-]*sample|showcase|gallery|أعمال|اعمال|نماذج|شغلي|معرض)/i.test(name)) {
+    return "PORTFOLIO";
+  }
   if (mime.startsWith("video/") || /\.(mp4|mov|webm|avi|mkv)$/i.test(name) || /(video|فيديو|مقطع)/i.test(name)) {
     return "VIDEO";
   }

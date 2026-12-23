@@ -877,6 +877,7 @@ export function ProceduresView({
               onQuickViewClient={(p) => setQuickClientProc(p)}
               onQuickViewEmployee={(p) => void handleQuickViewEmployee(p)}
               onVerifyMusaned={rbac.canVerifyMusaned ? (p) => setMusanedModal(p) : undefined}
+              onRefreshProcedures={() => void loadProcedures()}
               onToast={onToast}
             />
             </div>

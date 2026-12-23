@@ -11,7 +11,11 @@ import {
   STANDARD_RELIGIONS,
   WORLD_NATIONALITIES,
 } from "../../shared/referenceCatalog.ts";
-import type { CandidateRecord } from "../../shared/types.ts";
+import {
+  SERVICE_DELIVERY_TYPE_OPTIONS,
+  isBeautyOrSalonProfession,
+} from "../../shared/candidateIntakeCatalog.ts";
+import type { CandidateRecord, ServiceDeliveryType } from "../../shared/types.ts";
 
 interface AddRequestProfessionModalProps {
   request: { id: string; code: string; customerName: string } | null;
@@ -40,6 +44,7 @@ export function AddRequestProfessionModal({
   const [minExperienceYears, setMinExperienceYears] = useState("");
   const [requireGccExperience, setRequireGccExperience] = useState(false);
   const [maxSalarySar, setMaxSalarySar] = useState("");
+  const [serviceDeliveryType, setServiceDeliveryType] = useState<ServiceDeliveryType | "">("");
   const [notes, setNotes] = useState("");
 
   const [candidates, setCandidates] = useState<CandidateRecord[]>([]);
@@ -149,6 +154,9 @@ export function AddRequestProfessionModal({
           minExperienceYears: minExperienceYears ? Number(minExperienceYears) : null,
           requireGccExperience,
           maxSalarySar: maxSalarySar ? Number(maxSalarySar) : null,
+          serviceDeliveryType: isBeautyOrSalonProfession(profession)
+            ? serviceDeliveryType || null
+            : null,
           notes: notes.trim() || null,
           candidateIds: withNomination ? selectedIds : [],
         },
@@ -212,6 +220,36 @@ export function AddRequestProfessionModal({
             />
           </div>
         </div>
+
+        {isBeautyOrSalonProfession(profession) && (
+          <div className="rounded-xl border border-teal-200 bg-teal-50/70 p-3 space-y-2">
+            <div className="font-bold text-[#0F2933]">
+              {t("نوع الخدمة المطلوبة (خاص بقطاع الصالونات والتجميل)", "Required Service Type (Beauty & Salon)")}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {SERVICE_DELIVERY_TYPE_OPTIONS.map((opt) => {
+                const selected = serviceDeliveryType === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setServiceDeliveryType(selected ? "" : opt.value)}
+                    className={`rounded-xl border px-3 py-2 text-start transition cursor-pointer ${
+                      selected
+                        ? "bg-teal-700 text-white border-teal-700 shadow-sm"
+                        : "bg-white text-slate-800 border-slate-200 hover:border-teal-400 hover:bg-teal-50"
+                    }`}
+                  >
+                    <div className="text-xs font-extrabold">{opt.labelAr}</div>
+                    <div className={`text-[10.5px] mt-0.5 leading-snug ${selected ? "text-teal-50" : "text-slate-500"}`}>
+                      {opt.descAr}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <div>

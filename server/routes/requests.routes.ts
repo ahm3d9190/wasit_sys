@@ -651,6 +651,7 @@ export function registerRequestRoutes(router: express.Router): void {
         maxAge: z.number().int().min(18).max(65).nullable().optional(),
         maxSalarySar: z.number().min(500).max(25000).nullable().optional(),
         requireGccExperience: z.boolean().default(false),
+        serviceDeliveryType: z.enum(["HOME_SERVICE", "SALON_ONLY", "MULTI"]).nullable().optional(),
         minHeightCm: z.number().int().min(100).max(230).nullable().optional(),
         maxHeightCm: z.number().int().min(100).max(230).nullable().optional(),
         minWeightKg: z.number().int().min(30).max(180).nullable().optional(),
@@ -700,6 +701,7 @@ export function registerRequestRoutes(router: express.Router): void {
           maxAge: li.maxAge ?? null,
           maxSalarySar: li.maxSalarySar ?? null,
           requireGccExperience: li.requireGccExperience,
+          serviceDeliveryType: li.serviceDeliveryType ?? null,
           minHeightCm: li.minHeightCm ?? null,
           maxHeightCm: li.maxHeightCm ?? null,
           minWeightKg: li.minWeightKg ?? null,
@@ -760,6 +762,7 @@ export function registerRequestRoutes(router: express.Router): void {
               minExperienceYears: z.number().int().min(0).max(40).nullable().optional(),
               maxSalarySar: z.number().min(500).max(25000).nullable().optional(),
               requireGccExperience: z.boolean().optional(),
+              serviceDeliveryType: z.enum(["HOME_SERVICE", "SALON_ONLY", "MULTI"]).nullable().optional(),
               requestedQty: z.number().int().min(1).max(500).optional(),
               notes: z.string().trim().max(500).nullable().optional(),
             })
@@ -824,6 +827,7 @@ export function registerRequestRoutes(router: express.Router): void {
             li.maxSalarySar = patchLi.maxSalarySar;
           }
           if (patchLi.requireGccExperience !== undefined) li.requireGccExperience = patchLi.requireGccExperience;
+          if (patchLi.serviceDeliveryType !== undefined) li.serviceDeliveryType = patchLi.serviceDeliveryType;
           if (patchLi.notes !== undefined) li.notes = patchLi.notes || null;
           if (patchLi.requestedQty !== undefined && patchLi.requestedQty !== li.quantities.orq) {
             const committed = li.quantities.aaq + li.quantities.ipq + li.quantities.dhq;
@@ -1300,6 +1304,7 @@ export function registerRequestRoutes(router: express.Router): void {
         maxWeightKg: z.number().int().min(30).max(180).nullable().optional(),
         minExperienceYears: z.number().int().min(0).max(40).nullable().optional(),
         requireGccExperience: z.boolean().optional().default(false),
+        serviceDeliveryType: z.enum(["HOME_SERVICE", "SALON_ONLY", "MULTI"]).nullable().optional(),
         maxSalarySar: z.number().min(500).max(25000).nullable().optional(),
         notes: z.string().trim().max(500).nullable().optional(),
         candidateIds: z.array(z.string()).optional().default([]),
@@ -1337,6 +1342,7 @@ export function registerRequestRoutes(router: express.Router): void {
         minExperienceYears: d.minExperienceYears ?? null,
         maxSalarySar: d.maxSalarySar ?? null,
         requireGccExperience: Boolean(d.requireGccExperience),
+        serviceDeliveryType: d.serviceDeliveryType ?? null,
         notes: d.notes || null,
         quantities: buildInitialQuantities(d.requestedQty),
         quantityHistory: [],

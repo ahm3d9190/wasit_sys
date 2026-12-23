@@ -8,8 +8,9 @@ import {
   Loader2,
   Save,
   ShieldCheck,
+  UploadCloud,
 } from "lucide-react";
-import { apiRequest } from "../../lib/api";
+import { apiRequest, fileToBase64 } from "../../lib/api";
 import { useI18n } from "../../i18n";
 import type { EnrichedProcedure } from "../../lib/proceduresSmartFilter";
 import { BTN_PRIMARY, BTN_SECONDARY, BTN_TEAL, InlineAlert, INPUT_CLS, Modal } from "../ui";
@@ -47,6 +48,35 @@ export function MusanedVerifyModal({
   const [busy, setBusy] = useState(false);
   const [autoRunning, setAutoRunning] = useState<"visible" | "background" | null>(null);
   const [autoResult, setAutoResult] = useState<AutoVerifyResponse | null>(null);
+  const [uploadingReport, setUploadingReport] = useState(false);
+
+  const handleUploadReadyReport = async (file: File | null) => {
+    if (!file || !procedure) return;
+    setUploadingReport(true);
+    try {
+      const fileBase64 = await fileToBase64(file);
+      await apiRequest(`/procedures/${procedure.id}/attachments`, {
+        method: "POST",
+        body: {
+          fileName: file.name,
+          fileBase64,
+          category: "MUSANED_REPORT",
+          docType: "OTHER",
+        },
+      });
+      await onSaved();
+      onToast(
+        "success",
+        isAr
+          ? `تم حفظ تقرير مساند الجاهز (${file.name}) بنجاح دون اشتراط رقم الهوية`
+          : `Ready Musaned report (${file.name}) saved successfully`
+      );
+    } catch (err) {
+      onToast("error", err instanceof Error ? err.message : isAr ? "تعذر رفع التقرير" : "Upload failed");
+    } finally {
+      setUploadingReport(false);
+    }
+  };
 
   useEffect(() => {
     if (!procedure) return;
@@ -386,6 +416,37 @@ export function MusanedVerifyModal({
               <ExternalLink className="w-3.5 h-3.5" />
               <span>{isAr ? "فتح صفحة الاستعلام في مساند ↗" : "Open Musaned Inquiry ↗"}</span>
             </a>
+          </div>
+        </div>
+
+        <div className="space-y-2 rounded-xl border border-teal-200 bg-teal-50/50 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#0F2933]">
+                <UploadCloud className="w-4 h-4 text-[#0F766E]" />
+                <span>{isAr ? "رفع تقرير مساند جاهز (بدون اشتراط رقم الهوية)" : "Upload Ready Musaned Report (No ID Needed)"}</span>
+              </div>
+              <p className="text-[11px] text-slate-600">
+                {isAr
+                  ? "في حال لم يُشارك الكفيل رقم الهوية أو كان موقع مساند مزدحماً، ارفع ملف PDF أو صورة التقرير مباشرة."
+                  : "If National ID is unavailable or Musaned portal is busy, attach the PDF or image report directly."}
+              </p>
+            </div>
+            <label className={`${BTN_TEAL} cursor-pointer shrink-0`}>
+              <UploadCloud className="w-4 h-4" />
+              <span>{uploadingReport ? (isAr ? "جارٍ الرفع..." : "Uploading...") : (isAr ? "اختيار ملف التقرير" : "Choose Report File")}</span>
+              <input
+                type="file"
+                accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
+                disabled={uploadingReport}
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0] || null;
+                  e.target.value = "";
+                  void handleUploadReadyReport(file);
+                }}
+              />
+            </label>
           </div>
         </div>
 

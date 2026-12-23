@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { localizeStatus, useI18n } from "../../i18n.tsx";
 import { openWhatsAppStationChat } from "../../lib/navFocus.ts";
+import { formatShortLatinDateTime } from "../../shared/candidateIntakeCatalog.ts";
 import { formatSar } from "../ui.tsx";
 import {
   buildSafeWhatsAppUrl,
@@ -180,6 +181,14 @@ export function CompactClientCard({
                     <span>·</span>
                     <span className="tabular-nums font-semibold text-[#17243A]">
                       {customer.requestsCount} {t("طلبات", "req")}
+                    </span>
+                  </>
+                )}
+                {customer.createdAt && (
+                  <>
+                    <span>·</span>
+                    <span className="font-mono text-[10.5px] text-slate-400 tabular-nums" dir="ltr" title={t("تاريخ الإضافة", "Added Date")}>
+                      {t("أضيف:", "Added:")} {formatShortLatinDateTime(customer.createdAt, true)}
                     </span>
                   </>
                 )}

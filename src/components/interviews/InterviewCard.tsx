@@ -28,8 +28,10 @@ import {
   isWithinStartWindow,
   type EnrichedInterview,
   type EnrichedInterviewAttempt,
+  type InterviewMessageAudience,
   type InterviewRbac,
 } from "../../lib/interviewsSmartFilter.ts";
+import { InterviewReminderComposerModal } from "./InterviewReminderComposerModal.tsx";
 import {
   BTN_DANGER,
   BTN_PRIMARY,
@@ -89,6 +91,8 @@ export function InterviewCard({
     newScheduledAt: string;
     reason: string;
   } | null>(null);
+  const [reminderModalAudience, setReminderModalAudience] =
+    useState<InterviewMessageAudience | null>(null);
   useEffect(() => {
     if (highlighted) setPinned(true);
   }, [highlighted]);
@@ -423,19 +427,18 @@ export function InterviewCard({
 
             <div>
               <div className="text-[11px] font-semibold text-slate-500 mb-1.5">
-                {isAr ? "تذكيرات واتساب السريعة (ضغطة واحدة)" : "One-Click WhatsApp Reminders"}
+                {isAr ? "تذكيرات واتساب (قوالب قابلة للتعديل)" : "WhatsApp Reminders (Editable Templates)"}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                {clientWaHref ? (
-                  <a
-                    href={clientWaHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`${BTN_SECONDARY} text-xs py-1 px-2.5 whitespace-nowrap`}
+                {interview.customerPhoneRaw && !interview.customerPhoneMasked ? (
+                  <button
+                    type="button"
+                    onClick={() => setReminderModalAudience("CLIENT")}
+                    className={`${BTN_SECONDARY} text-xs py-1 px-2.5 whitespace-nowrap cursor-pointer`}
                   >
                     <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
                     {isAr ? "تذكير العميل" : "Remind Client"}
-                  </a>
+                  </button>
                 ) : (
                   <span className="text-[11px] text-slate-400">
                     {interview.customerPhoneMasked
@@ -449,15 +452,14 @@ export function InterviewCard({
                 )}
 
                 {delegateWaHref && (
-                  <a
-                    href={delegateWaHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`${BTN_SECONDARY} text-xs py-1 px-2.5 whitespace-nowrap`}
+                  <button
+                    type="button"
+                    onClick={() => setReminderModalAudience("DELEGATE")}
+                    className={`${BTN_SECONDARY} text-xs py-1 px-2.5 whitespace-nowrap cursor-pointer`}
                   >
                     <Users className="h-3.5 w-3.5 text-[#167D83]" />
                     {isAr ? "تذكير المندوب / المرشحة" : "Remind Delegate"}
-                  </a>
+                  </button>
                 )}
               </div>
               {!interview.customerConsentNotifications && (
@@ -666,6 +668,14 @@ export function InterviewCard({
           )}
         </div>
       )}
+
+      <InterviewReminderComposerModal
+        open={Boolean(reminderModalAudience)}
+        interview={interview}
+        officeName={officeName}
+        initialAudience={reminderModalAudience || "CLIENT"}
+        onClose={() => setReminderModalAudience(null)}
+      />
     </div>
   );
 }

@@ -21,6 +21,7 @@ import {
 import { SECTION_LABELS, useI18n } from "../../i18n.tsx";
 import { WasitRobotAvatar } from "../ai/WasitRobotAvatar.tsx";
 import { useSmartGuide } from "./SmartGuideProvider.tsx";
+import { GUIDE_WHATS_NEW } from "./guideDefinitions.ts";
 
 type DockMode = "auto" | "top" | "bottom";
 
@@ -629,6 +630,43 @@ export function SpotlightOverlay() {
                       {isAr ? journey.roleHintAr : journey.roleHintEn}
                     </div>
                   </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 4. Latest System Updates & Enhancements Registry */}
+            <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/80 space-y-2">
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#0F2933] dark:text-slate-200">
+                  <Sparkles className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 shrink-0" />
+                  <span>{t("أحدث التحديثات والمزايا المضافة", "Latest Updates & New Features")}</span>
+                </div>
+                <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                  {GUIDE_WHATS_NEW.length}
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                {GUIDE_WHATS_NEW.map((upd) => (
+                  <div
+                    key={upd.id}
+                    className="rounded-xl border border-teal-200/70 dark:border-teal-800/60 bg-teal-50/40 dark:bg-teal-950/20 px-3 py-2 text-start"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#0F2933] dark:text-slate-100 leading-snug">
+                        {isAr ? upd.titleAr : upd.titleEn}
+                      </span>
+                      <span dir="ltr" className="text-[10px] font-mono tabular-nums text-slate-500 shrink-0">
+                        {upd.date}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 leading-snug">
+                      {isAr ? upd.summaryAr : upd.summaryEn}
+                    </p>
+                    <div className="mt-1 text-[10px] font-semibold text-[#0F766E] dark:text-teal-400">
+                      {isAr ? SECTION_LABELS[upd.section]?.ar : SECTION_LABELS[upd.section]?.en}
+                    </div>
+                  </div>
                 ))}
               </div>
             </div>

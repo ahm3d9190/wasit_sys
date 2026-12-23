@@ -45,12 +45,17 @@ import {
   Modal,
   formatDateTime,
 } from "../ui.tsx";
+import {
+  SERVICE_DELIVERY_TYPE_OPTIONS,
+  isBeautyOrSalonProfession,
+} from "../../shared/candidateIntakeCatalog.ts";
 import type {
   MatchSuggestion,
   ProtectedDocument,
   RequestDocumentCategory,
   RequestLineItem,
   RequestStaffOption,
+  ServiceDeliveryType,
 } from "../../shared/types.ts";
 import { computeRequestTotals, type EnrichedRequest } from "../../lib/requestSmartFilter.ts";
 
@@ -112,7 +117,7 @@ export function EditRequestModal({
   onSaved: () => Promise<void>;
   onToast: (tone: "success" | "error" | "info", msg: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [saving, setSaving] = useState(false);
   const [assignedUserId, setAssignedUserId] = useState("");
   const [priority, setPriority] = useState<"LOW" | "MEDIUM" | "HIGH" | "URGENT">("MEDIUM");
@@ -133,6 +138,7 @@ export function EditRequestModal({
       maxSalarySar: string;
       requestedQty: string;
       requireGccExperience: boolean;
+      serviceDeliveryType: ServiceDeliveryType | "";
       notes: string;
     }>
   >([]);
@@ -158,6 +164,7 @@ export function EditRequestModal({
         maxSalarySar: li.maxSalarySar != null ? String(li.maxSalarySar) : "",
         requestedQty: String(li.quantities.orq),
         requireGccExperience: Boolean(li.requireGccExperience),
+        serviceDeliveryType: li.serviceDeliveryType || "",
         notes: li.notes || "",
       }))
     );
@@ -191,6 +198,9 @@ export function EditRequestModal({
               ? {}
               : { maxSalarySar: le.maxSalarySar ? Number(le.maxSalarySar) : null }),
             requireGccExperience: le.requireGccExperience,
+            serviceDeliveryType: isBeautyOrSalonProfession(le.profession)
+              ? le.serviceDeliveryType || null
+              : null,
             notes: le.notes.trim() || null,
           })),
         },
@@ -351,6 +361,40 @@ export function EditRequestModal({
                       className={`${INPUT_CLS} font-mono tabular-nums`}
                     />
                   </Field>
+                  {isBeautyOrSalonProfession(le.profession) && (
+                    <div className="sm:col-span-2 lg:col-span-4 rounded-lg border border-teal-200 bg-teal-50/70 p-2.5 space-y-1.5">
+                      <div className="text-[11px] font-bold text-[#0F2933]">
+                        {t("نوع الخدمة (خاص بقطاع الصالونات والتجميل)", "Service Delivery Type (Beauty & Salon)")}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                        {SERVICE_DELIVERY_TYPE_OPTIONS.map((opt) => {
+                          const selected = le.serviceDeliveryType === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() =>
+                                setLineEdits((prev) =>
+                                  prev.map((x, i) =>
+                                    i === idx
+                                      ? { ...x, serviceDeliveryType: selected ? "" : opt.value }
+                                      : x
+                                  )
+                                )
+                              }
+                              className={`rounded-lg border px-2.5 py-1.5 text-start text-[11px] font-bold transition cursor-pointer ${
+                                selected
+                                  ? "bg-teal-700 text-white border-teal-700"
+                                  : "bg-white text-slate-700 border-slate-200 hover:border-teal-400"
+                              }`}
+                            >
+                              {lang === "ar" ? opt.labelAr : opt.labelEn}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                   <Field label={t("العمر من", "Min Age")}>
                     <input
                       type="text"
@@ -1093,9 +1137,9 @@ export function RequestWhatsAppModal({
     setMessage(
       `السلام عليكم ورحمة الله وبركاته\n` +
         `عزيزنا العميل ${request.customerName}،\n` +
-        `نفيدكم بتحديث حالة طلب الاستقدام رقم ${request.code} لدى ${officeName}:\n` +
+        `نفيدكم بتحديث حالة طلب الاستقدام الخاص بكم لدى ${officeName}:\n` +
         `• الحالة الحالية: ${statusAr}\n` +
-        `• الملخص: الفعلي (${totals.erq}) · المحجوز (${totals.aaq}) · قيد الإجراء (${totals.ipq}) · المسلّم (${totals.dhq}) · المتبقي (${totals.ruq})\n` +
+        `• الملخص: المطلوب (${totals.erq}) · المحجوز (${totals.aaq}) · قيد الإجراء (${totals.ipq}) · المسلّم (${totals.dhq}) · المتبقي (${totals.ruq})\n` +
         `${itemsSummary}\n` +
         `يسعدنا تواصلكم لأي استفسار.`
     );

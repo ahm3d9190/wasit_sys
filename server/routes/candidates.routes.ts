@@ -237,11 +237,45 @@ const EXTRA_CANDIDATE_ZOD_FIELDS = {
   educationLevel: z.string().trim().max(80).nullable().optional(),
   availabilityToTravel: z.string().trim().max(60).nullable().optional(),
   hasDrivingLicense: z.boolean().optional(),
+  serviceDeliveryType: z.enum(["HOME_SERVICE", "SALON_ONLY", "MULTI"]).nullable().optional(),
   arabicLevel: z.string().trim().max(60).nullable().optional(),
   englishLevel: z.string().trim().max(60).nullable().optional(),
   otherLanguages: z.string().trim().max(160).nullable().optional(),
   applicantNotes: z.string().trim().max(1500).nullable().optional(),
 };
+
+function normalizeIsoDateString(raw: string): string {
+  const s = raw.trim();
+  const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!m) return s;
+  return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+}
+
+function formatCandidateZodError(err: z.ZodError): string {
+  const fieldNamesAr: Record<string, string> = {
+    fullName: "الاسم الكامل",
+    nationality: "الجنسية",
+    profession: "المهنة",
+    dateOfBirth: "تاريخ الميلاد",
+    religion: "الديانة",
+    passportNumber: "رقم جواز السفر",
+    experienceYears: "سنوات الخبرة",
+    expectedSalarySar: "الراتب المتوقع",
+    heightCm: "الطول",
+    weightKg: "الوزن",
+    cvSource: "مصدر السيرة الذاتية",
+    email: "البريد الإلكتروني",
+    phone: "رقم الجوال",
+    whatsapp: "رقم الواتساب",
+    childrenCount: "عدد الأطفال",
+    serviceDeliveryType: "نوع الخدمة",
+  };
+  const first = err.issues[0];
+  if (!first) return "بيانات تعديل المرشح غير صالحة";
+  const key = String(first.path[0] || "");
+  const label = fieldNamesAr[key] || key;
+  return label ? `يرجى التحقق من حقل (${label}): ${first.message}` : first.message;
+}
 
 function cleanNullableStr(val: string | null | undefined): string | null {
   const s = typeof val === "string" ? val.trim() : "";
@@ -735,6 +769,7 @@ export function registerCandidateRoutes(router: express.Router): void {
         educationLevel: cleanNullableStr(d.educationLevel),
         availabilityToTravel: cleanNullableStr(d.availabilityToTravel),
         hasDrivingLicense: Boolean(d.hasDrivingLicense),
+        serviceDeliveryType: d.serviceDeliveryType ?? null,
         arabicLevel: cleanNullableStr(d.arabicLevel),
         englishLevel: cleanNullableStr(d.englishLevel),
         otherLanguages: cleanNullableStr(d.otherLanguages),
@@ -986,6 +1021,7 @@ export function registerCandidateRoutes(router: express.Router): void {
         educationLevel: cleanNullableStr(parsed.data.educationLevel),
         availabilityToTravel: cleanNullableStr(parsed.data.availabilityToTravel),
         hasDrivingLicense: Boolean(parsed.data.hasDrivingLicense),
+        serviceDeliveryType: parsed.data.serviceDeliveryType ?? null,
         arabicLevel: cleanNullableStr(parsed.data.arabicLevel),
         englishLevel: cleanNullableStr(parsed.data.englishLevel),
         otherLanguages: cleanNullableStr(parsed.data.otherLanguages),
@@ -1056,14 +1092,14 @@ export function registerCandidateRoutes(router: express.Router): void {
         profession: z.string().trim().max(120).optional(),
         dateOfBirth: z.string().trim().max(32).optional(),
         religion: z.string().trim().max(80).optional(),
-        passportNumber: z.string().trim().min(5).max(30).optional(),
-        experienceYears: z.number().min(0).max(40).optional(),
+        passportNumber: z.string().trim().min(3).max(40).optional(),
+        experienceYears: z.number().min(0).max(60).optional(),
         gccExperience: z.boolean().optional(),
         skills: z.array(z.string()).optional(),
-        expectedSalarySar: z.number().min(0).max(25000).optional(),
-        heightCm: z.number().min(100).max(230).nullable().optional(),
-        weightKg: z.number().min(30).max(180).nullable().optional(),
-        cvSource: z.string().trim().max(120).optional(),
+        expectedSalarySar: z.number().min(0).max(100000).optional(),
+        heightCm: z.number().min(80).max(250).nullable().optional(),
+        weightKg: z.number().min(25).max(220).nullable().optional(),
+        cvSource: z.string().trim().max(200).optional(),
         cvMarkdown: z.string().max(40000).optional(),
         isHidden: z.boolean().optional(),
         hasVideo: z.boolean().optional(),
@@ -1074,7 +1110,7 @@ export function registerCandidateRoutes(router: express.Router): void {
         ...EXTRA_CANDIDATE_ZOD_FIELDS,
       });
       const parsed = schema.safeParse(req.body);
-      if (!parsed.success) throw new ValidationError("بيانات تعديل المرشح غير صالحة");
+      if (!parsed.success) throw new ValidationError(formatCandidateZodError(parsed.error));
 
       const store = getStore();
       const cand = store.candidates.find((c) => c.id === req.params.id);
@@ -1136,8 +1172,9 @@ export function registerCandidateRoutes(router: express.Router): void {
       if (d.nationality !== undefined) cand.nationality = d.nationality;
       if (d.profession !== undefined) cand.profession = d.profession;
       if (d.dateOfBirth !== undefined) {
-        cand.dateOfBirth = d.dateOfBirth;
-        cand.age = computeAgeFromDob(d.dateOfBirth);
+        const normDob = normalizeIsoDateString(d.dateOfBirth);
+        cand.dateOfBirth = normDob;
+        cand.age = computeAgeFromDob(normDob);
       }
       if (d.religion !== undefined) cand.religion = d.religion;
       if (d.passportNumber !== undefined) {
@@ -1186,6 +1223,7 @@ export function registerCandidateRoutes(router: express.Router): void {
       if (d.educationLevel !== undefined) cand.educationLevel = cleanNullableStr(d.educationLevel);
       if (d.availabilityToTravel !== undefined) cand.availabilityToTravel = cleanNullableStr(d.availabilityToTravel);
       if (d.hasDrivingLicense !== undefined) cand.hasDrivingLicense = d.hasDrivingLicense;
+      if (d.serviceDeliveryType !== undefined) cand.serviceDeliveryType = d.serviceDeliveryType;
       if (d.arabicLevel !== undefined) cand.arabicLevel = cleanNullableStr(d.arabicLevel);
       if (d.englishLevel !== undefined) cand.englishLevel = cleanNullableStr(d.englishLevel);
       if (d.otherLanguages !== undefined) cand.otherLanguages = cleanNullableStr(d.otherLanguages);
@@ -2298,6 +2336,7 @@ export function registerCandidateRoutes(router: express.Router): void {
               "EXPERIENCE_CERT",
               "DRIVING_LICENSE",
               "POLICE_CLEARANCE",
+              "PORTFOLIO",
               "VIDEO",
               "OTHER",
             ])
@@ -2330,6 +2369,7 @@ export function registerCandidateRoutes(router: express.Router): void {
         EXPERIENCE_CERT: "شهادة الخبرة",
         DRIVING_LICENSE: "رخصة القيادة",
         POLICE_CLEARANCE: "خلو السوابق",
+        PORTFOLIO: "الأعمال السابقة (صور / فيديو)",
         VIDEO: "فيديو تعريفي",
         OTHER: "مستند",
       };

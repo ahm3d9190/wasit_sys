@@ -10,10 +10,11 @@ import {
   type CandidateExtraFieldsState,
 } from "../../shared/candidateIntakeCatalog.ts";
 import { sanitizeLatinNumberInput, toLatinDigits } from "../../shared/latinDigits.ts";
-import { STANDARD_PROFESSIONS, WORLD_NATIONALITIES } from "../../shared/referenceCatalog.ts";
+import { WORLD_NATIONALITIES } from "../../shared/referenceCatalog.ts";
 import { Field, INPUT_CLS } from "../ui.tsx";
 import { LatinDateInput } from "../ui/LatinDateTimeInput.tsx";
 import { SmartCombobox } from "../ui/SmartCombobox.tsx";
+import { BeautyServiceTypeField, useProfessionsCatalog } from "./BeautyServiceTypeField.tsx";
 
 interface CandidateExtraFieldsSectionProps {
   value: CandidateExtraFieldsState;
@@ -26,6 +27,8 @@ interface CandidateExtraFieldsSectionProps {
   defaultOpen?: boolean;
   hidePassportDetails?: boolean;
   hidePersonalAndContact?: boolean;
+  hideBeautyServiceType?: boolean;
+  profession?: string;
 }
 
 export function CandidateExtraFieldsSection({
@@ -39,7 +42,10 @@ export function CandidateExtraFieldsSection({
   defaultOpen = true,
   hidePassportDetails = false,
   hidePersonalAndContact = false,
+  hideBeautyServiceType = false,
+  profession,
 }: CandidateExtraFieldsSectionProps) {
+  const professionsCatalog = useProfessionsCatalog();
   const [open, setOpen] = useState(defaultOpen);
   const [sameWhatsappAsPhone, setSameWhatsappAsPhone] = useState(
     () => !value.whatsapp || value.whatsapp === value.phone
@@ -107,6 +113,7 @@ export function CandidateExtraFieldsSection({
     value.arabicLevel,
     value.englishLevel,
     value.otherLanguages,
+    value.serviceDeliveryType,
     value.selectedSkills.length > 0 ? "1" : "",
     value.applicantNotes,
   ].filter((x) => String(x || "").trim().length > 0).length;
@@ -382,13 +389,13 @@ export function CandidateExtraFieldsSection({
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <Field label={t("مهنة إضافية (اختياري)", "Secondary Profession")}>
+              <Field label={t("مهنة إضافية / تعدد مهن (اختياري)", "Secondary / Multi-Profession")}>
                 <SmartCombobox
                   allowCustom
                   value={value.secondaryProfession}
                   onChange={(v) => patch("secondaryProfession", v)}
-                  options={STANDARD_PROFESSIONS}
-                  placeholder={t("اختياري...", "Optional...")}
+                  options={professionsCatalog}
+                  placeholder={t("اختياري — أو افصل بين المهن بفاصلة...", "Optional — separate multiple by comma...")}
                 />
               </Field>
               <Field label={t("المستوى التعليمي", "Education Level")}>
@@ -476,6 +483,17 @@ export function CandidateExtraFieldsSection({
                 </label>
               </div>
             </div>
+
+            {!hideBeautyServiceType && (
+              <BeautyServiceTypeField
+                profession={profession}
+                secondaryProfession={value.secondaryProfession}
+                value={value.serviceDeliveryType}
+                onChange={(next) => patch("serviceDeliveryType", next)}
+                lang={lang}
+                className="mt-2"
+              />
+            )}
           </div>
 
           {/* Section 5: Skill Chips & Notes */}

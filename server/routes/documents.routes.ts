@@ -209,6 +209,7 @@ export function registerDocumentRoutes(router: express.Router): void {
           "EXPERIENCE_CERT",
           "DRIVING_LICENSE",
           "POLICE_CLEARANCE",
+          "PORTFOLIO",
           "VIDEO",
           "HANDOVER_MINUTES",
           "PAYMENT_PROOF",

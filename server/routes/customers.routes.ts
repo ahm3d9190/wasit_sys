@@ -775,31 +775,30 @@ export function registerCustomerRoutes(router: express.Router): void {
       assertPerm(req.auth!, ["customers:manage"]);
       const schema = z.object({
         customerType: z.enum(["INDIVIDUAL", "COMPANY"]),
-        fullName: z.string().trim().min(3),
+        fullName: z.string().trim().min(2, "الاسم الكامل يجب أن يكون حرفين على الأقل"),
         companyName: z.string().trim().nullable().optional(),
         nationalIdOrIqama: z.string().trim().nullable().optional(),
         hijriDobOrIqamaExpiry: z.string().trim().max(32).nullable().optional(),
         crNumber: z.string().trim().nullable().optional(),
-        phone: z.string().trim().min(6),
+        phone: z.string().trim().min(6, "رقم الجوال غير صالح"),
         secondaryPhone: z.string().trim().nullable().optional(),
-        email: z.union([z.string().trim().email(), z.literal(""), z.null()]).optional(),
-        city: z.string().trim().min(2),
+        email: z.union([z.string().trim().email("صيغة البريد الإلكتروني غير صحيحة"), z.literal(""), z.null()]).optional(),
+        city: z.string().trim().min(2, "يرجى إدخال المدينة"),
         address: z.string().trim().nullable().optional(),
         consentNotifications: z.boolean().default(true),
       });
       const parsed = schema.safeParse(req.body);
-      if (!parsed.success) throw new ValidationError("بيانات تعديل العميل غير مكتملة");
+      if (!parsed.success) {
+        throw new ValidationError(parsed.error.issues[0]?.message || "بيانات تعديل العميل غير مكتملة");
+      }
 
       const store = getStore();
       const customer = store.customers.find((c) => c.id === req.params.id);
       if (!customer) throw new NotFoundError("العميل");
 
       const d = parsed.data;
-      if (d.customerType === "INDIVIDUAL" && !d.nationalIdOrIqama) {
-        throw new ValidationError("رقم الهوية الوطنية أو الإقامة مطلوب للعميل الفرد");
-      }
-      if (d.customerType === "COMPANY" && (!d.crNumber || !d.companyName)) {
-        throw new ValidationError("اسم المنشأة ورقم السجل التجاري مطلوبان لعملاء الشركات");
+      if (d.customerType === "COMPANY" && !d.companyName?.trim()) {
+        throw new ValidationError("اسم المنشأة مطلوب لعملاء الشركات");
       }
       if (d.customerType === "INDIVIDUAL" && d.nationalIdOrIqama) {
         const dup = store.customers.find(

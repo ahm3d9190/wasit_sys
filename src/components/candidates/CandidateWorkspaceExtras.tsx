@@ -26,6 +26,7 @@ import {
   QrCode,
   RotateCw,
   ShieldCheck,
+  Sparkles,
   Stethoscope,
   Trash2,
   User,
@@ -98,6 +99,8 @@ function renderDocTypeIcon(docType: CandidateDocumentType, className = "w-3.5 h-
       return <ShieldCheck className={className} />;
     case "VIDEO":
       return <Video className={className} />;
+    case "PORTFOLIO":
+      return <Sparkles className={className} />;
     default:
       return <FileText className={className} />;
   }
@@ -671,7 +674,9 @@ export function CandidateFullProfileModal({
                         accept={
                           item.docType === "VIDEO"
                             ? "video/mp4,video/webm,video/quicktime,video/*"
-                            : ".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.xlsx,.xls,.csv"
+                            : item.docType === "PORTFOLIO"
+                              ? "image/*,video/*,.mp4,.mov,.webm,.jpg,.jpeg,.png,.webp"
+                              : ".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.xlsx,.xls,.csv"
                         }
                         className="hidden"
                         onChange={(e) => void handleUploadClassifiedFile(e, item.docType)}
@@ -1094,7 +1099,9 @@ export function CandidateDocumentPreviewModal({
                     accept={
                       item.docType === "VIDEO"
                         ? "video/mp4,video/webm,video/quicktime,video/*"
-                        : ".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.xlsx,.xls,.csv"
+                        : item.docType === "PORTFOLIO"
+                          ? "image/*,video/*,.mp4,.mov,.webm,.jpg,.jpeg,.png,.webp"
+                          : ".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.xlsx,.xls,.csv"
                     }
                     className="hidden"
                     onChange={(e) => {

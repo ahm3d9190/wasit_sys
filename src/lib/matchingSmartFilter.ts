@@ -359,7 +359,7 @@ export function buildWhatsAppSingleProposal(params: {
   hideFinancialAmounts?: boolean;
   lang: "ar" | "en";
 }): string {
-  const { suggestion, customerName, requestCode, offerCode, hideFinancialAmounts, lang } = params;
+  const { suggestion, customerName, hideFinancialAmounts, lang } = params;
   const c = suggestion.candidate;
   const office = params.officeNameAr || "مكتب وسيط التعاون للاستقدام";
   const highlights = (lang === "ar" ? suggestion.matchReasonsAr : suggestion.matchReasonsEn).slice(0, 4);
@@ -367,9 +367,9 @@ export function buildWhatsAppSingleProposal(params: {
   if (lang === "en") {
     const lines = [
       `Greetings ${customerName},`,
-      `From WASIT AL TAOUN Recruitment — Candidate Proposal for Request (${requestCode})${offerCode ? ` | Offer ${offerCode}` : ""}:`,
+      `From WASIT AL TAOUN Recruitment — Recommended Candidate Profile:`,
       ``,
-      `• Candidate: ${c.fullName} (${c.code})`,
+      `• Candidate: ${c.fullName}`,
       `• Profession & Nationality: ${c.profession} · ${c.nationality}`,
       `• Age & Religion: ${c.age} yrs · ${c.religion}`,
       `• Experience: ${c.experienceYears} yrs${c.gccExperience ? " (GCC Experience)" : ""}`,
@@ -387,9 +387,9 @@ export function buildWhatsAppSingleProposal(params: {
   const lines = [
     `السلام عليكم ورحمة الله وبركاته،`,
     `الأخ الكريم / ${customerName}`,
-    `يسعدنا في ${office} ترشيح مرشح/ـة معتمد/ـة لطلبكم رقم (${requestCode})${offerCode ? ` — عرض رقم (${offerCode})` : ""}:`,
+    `يسعدنا في ${office} ترشيح مرشح/ـة معتمد/ـة يناسب متطلباتكم:`,
     ``,
-    `• الاسم والرمز: ${c.fullName} (${c.code})`,
+    `• الاسم: ${c.fullName}`,
     `• المهنة والجنسية: ${c.profession} · ${c.nationality}`,
     `• العمر والديانة: ${c.age} سنة · ${c.religion}`,
     `• الخبرة: ${c.experienceYears} سنوات${c.gccExperience ? " (خبرة خليجية سابقة)" : ""}`,
@@ -416,7 +416,6 @@ export function buildWhatsAppComparisonProposal(params: {
 }): string {
   const {
     customerName,
-    requestCode,
     lineItemProfession,
     lineItemNationality,
     suggestions,
@@ -429,7 +428,7 @@ export function buildWhatsAppComparisonProposal(params: {
     const blocks = suggestions.map((s, idx) => {
       const c = s.candidate;
       return [
-        `${idx + 1}) ${c.fullName} (${c.code}) — Match ${s.matchScore}%`,
+        `${idx + 1}) ${c.fullName} — Match ${s.matchScore}%`,
         `   • ${c.nationality} · ${c.profession} · ${c.age} yrs · ${c.religion}`,
         `   • Experience: ${c.experienceYears} yrs${c.gccExperience ? " (GCC)" : ""}${
           typeof c.internalInterviewScore === "number" ? ` · Score ${c.internalInterviewScore}/100` : ""
@@ -443,7 +442,7 @@ export function buildWhatsAppComparisonProposal(params: {
 
     return [
       `Greetings ${customerName},`,
-      `WASIT AL TAOUN Recruitment — Candidate Comparison for Request (${requestCode}) [${lineItemProfession} · ${lineItemNationality}]:`,
+      `WASIT AL TAOUN Recruitment — Candidate Comparison [${lineItemProfession} · ${lineItemNationality}]:`,
       ``,
       ...blocks,
       ``,
@@ -454,7 +453,7 @@ export function buildWhatsAppComparisonProposal(params: {
   const blocks = suggestions.map((s, idx) => {
     const c = s.candidate;
     return [
-      `${idx + 1}) ${c.fullName} (${c.code}) — تطابق ${s.matchScore}%`,
+      `${idx + 1}) ${c.fullName} — تطابق ${s.matchScore}%`,
       `   • الجنسية والمهنة: ${c.nationality} · ${c.profession}`,
       `   • العمر والديانة: ${c.age} سنة · ${c.religion}`,
       `   • الخبرة: ${c.experienceYears} سنوات${c.gccExperience ? " (خبرة خليجية)" : ""}${
@@ -470,7 +469,7 @@ export function buildWhatsAppComparisonProposal(params: {
   return [
     `السلام عليكم ورحمة الله وبركاته،`,
     `الأخ الكريم / ${customerName}`,
-    `نرفع لكم من ${office} مقارنة بين (${suggestions.length}) مرشحين معتمدين لطلبكم (${requestCode} — ${lineItemProfession} · ${lineItemNationality}):`,
+    `نرفع لكم من ${office} مقارنة بين (${suggestions.length}) مرشحين معتمدين (${lineItemProfession} · ${lineItemNationality}):`,
     ...blocks,
     `نأمل إفادتكم برقم المرشح المفضل لتنسيق مقابلة واتساب أو استكمال الإجراءات.`,
   ].join("\n\n");
@@ -497,9 +496,8 @@ export function buildWhatsAppInterviewReminder(params: {
   if (params.lang === "en") {
     return [
       `Hello ${params.customerName},`,
-      `Reminder from WASIT AL TAOUN Recruitment regarding your scheduled WhatsApp interview:`,
+      `Friendly reminder from WASIT AL TAOUN Recruitment regarding your scheduled WhatsApp interview:`,
       `• Candidate: ${params.candidateName}`,
-      `• Offer / Request: ${params.offerCode} · ${params.requestCode}`,
       `• Scheduled Time: ${formatted}`,
       `Please confirm your availability. Thank you.`,
     ].join("\n");
@@ -508,10 +506,9 @@ export function buildWhatsAppInterviewReminder(params: {
   return [
     `السلام عليكم ورحمة الله وبركاته،`,
     `الأخ الكريم / ${params.customerName}`,
-    `تذكير لطيف من ${office} بموعد مقابلة واتساب المجدولة:`,
+    `تذكير ودي من ${office} بموعد مقابلة واتساب المجدولة:`,
     `• المرشح/ـة: ${params.candidateName}`,
-    `• رقم العرض / الطلب: ${params.offerCode} · ${params.requestCode}`,
-    `• الموعد المحدد: ${formatted}`,
+    `• الموعد المحدد (بتوقيت الرياض): ${formatted}`,
     `نأمل تأكيد جاهزيتكم في الموعد، ونسعد بخدمتكم.`,
   ].join("\n");
 }

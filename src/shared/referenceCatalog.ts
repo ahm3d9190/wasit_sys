@@ -101,36 +101,181 @@ export const WORLD_NATIONALITIES: ReferenceCatalogItem[] = [
   })),
 ];
 
+export type ProfessionCategory = "DOMESTIC" | "BEAUTY_SALON" | "COMMERCIAL";
+
+export interface ReferenceCatalogItem {
+  value: string;
+  label: string;
+  subtitle?: string;
+  keywords?: string[];
+  category?: ProfessionCategory;
+  isBeautySalon?: boolean;
+  isCustom?: boolean;
+}
+
+export const CUSTOM_PROFESSIONS_STORAGE_KEY = "wasit_custom_professions_v1";
+
 export const STANDARD_PROFESSIONS: ReferenceCatalogItem[] = [
-  { value: "عاملة منزلية", label: "عاملة منزلية", subtitle: "Housemaid / Domestic Worker", keywords: ["شغالة", "خادمة", "تنظيف", "housemaid", "maid", "domestic"] },
-  { value: "سائق خاص", label: "سائق خاص", subtitle: "Private Driver", keywords: ["سائق", "driver", "private driver"] },
-  { value: "سائق عائلي", label: "سائق عائلي", subtitle: "Family Driver", keywords: ["سائق", "driver"] },
-  { value: "مربية أطفال", label: "مربية أطفال", subtitle: "Nanny / Babysitter", keywords: ["حاضنة", "اطفال", "nanny", "babysitter"] },
-  { value: "طباخة منزلية", label: "طباخة منزلية", subtitle: "Home Cook", keywords: ["طباخ منزلي", "طاهية منزلية", "طاهيه منزليه", "طباخه منزليه", "home cook"] },
-  { value: "رعاية كبار السن", label: "رعاية كبار السن", subtitle: "Elderly Caregiver", keywords: ["ممرضة منزلية", "كبار السن", "caregiver"] },
-  { value: "عامل منزلي", label: "عامل منزلي", subtitle: "Male Domestic Worker", keywords: ["عامل", "houseboy"] },
-  { value: "بستاني", label: "بستاني", subtitle: "Gardener", keywords: ["حدائق", "زراعة", "gardener"] },
-  { value: "حارس منزلي", label: "حارس منزلي", subtitle: "Home Guard", keywords: ["حارس", "أمن", "guard"] },
-  { value: "عامل نظافة", label: "عامل نظافة", subtitle: "Cleaner", keywords: ["تنظيف", "نظافة", "cleaner"] },
-  { value: "عامل مستودع", label: "عامل مستودع", subtitle: "Warehouse Worker", keywords: ["مستودع", "تخزين", "warehouse"] },
-  { value: "عامل تحميل وتنزيل", label: "عامل تحميل وتنزيل", subtitle: "Loader", keywords: ["تحميل", "تنزيل", "loader"] },
-  { value: "عامل زراعي", label: "عامل زراعي", subtitle: "Agricultural Worker", keywords: ["مزرعة", "زراعة", "farm"] },
-  { value: "سائق شاحنة / نقل ثقيل", label: "سائق شاحنة / نقل ثقيل", subtitle: "Heavy Truck Driver", keywords: ["تريلا", "شاحنة", "نقل", "truck driver"] },
-  { value: "سائق توصيل", label: "سائق توصيل", subtitle: "Delivery Driver", keywords: ["مندوب توصيل", "delivery"] },
-  { value: "مقدم طعام / نادل", label: "مقدم طعام / نادل", subtitle: "Waiter / Server", keywords: ["نادل", "كابتن صالة", "مطعم", "waiter"] },
-  { value: "طباخ / شيف مطعم", label: "طباخ / شيف مطعم", subtitle: "Restaurant Chef", keywords: ["شيف", "طباخ", "مطعم", "chef", "cook"] },
-  { value: "باريستا / محضر قهوة", label: "باريستا / محضر قهوة", subtitle: "Barista", keywords: ["كافيه", "قهوة", "باريستا", "barista"] },
-  { value: "عامل مغسلة", label: "عامل مغسلة", subtitle: "Laundry Worker", keywords: ["مغسلة", "كوي", "laundry"] },
-  { value: "بائع / موظف مبيعات", label: "بائع / موظف مبيعات", subtitle: "Sales Associate", keywords: ["كاشير", "مبيعات", "معرض", "sales"] },
-  { value: "ممرض / ممرضة", label: "ممرض / ممرضة", subtitle: "Nurse", keywords: ["تمريض", "مستشفى", "عيادة", "nurse"] },
-  { value: "فني كهرباء", label: "فني كهرباء", subtitle: "Electrician", keywords: ["كهربائي", "صيانة", "electrician"] },
-  { value: "فني سباكة", label: "فني سباكة", subtitle: "Plumber", keywords: ["سباك", "صيانة", "plumber"] },
-  { value: "فني تكييف وتبريد", label: "فني تكييف وتبريد", subtitle: "HVAC Technician", keywords: ["تكييف", "تبريد", "hvac"] },
-  { value: "نجار / حداد / دهان", label: "نجار / حداد / دهان", subtitle: "Carpenter / Welder / Painter", keywords: ["نجار", "حداد", "دهان", "carpenter", "welder"] },
-  { value: "عامل بناء / مقاولات", label: "عامل بناء / مقاولات", subtitle: "Construction Worker", keywords: ["بناء", "مقاولات", "construction"] },
-  { value: "حلاق / كوافيرة", label: "حلاق / كوافيرة", subtitle: "Barber / Beautician", keywords: ["صالون", "تجميل", "حلاق", "barber", "salon"] },
-  { value: "خياط / خياطة", label: "خياط / خياطة", subtitle: "Tailor", keywords: ["خياطة", "مشغل", "tailor"] },
+  // --- المهن المنزلية والعناية الشخصية (مساند / الأفراد) ---
+  { value: "عاملة منزلية", label: "عاملة منزلية", subtitle: "Housemaid / Domestic Worker", category: "DOMESTIC", keywords: ["شغالة", "خادمة", "تنظيف", "housemaid", "maid", "domestic"] },
+  { value: "سائق خاص", label: "سائق خاص", subtitle: "Private Driver", category: "DOMESTIC", keywords: ["سائق", "driver", "private driver"] },
+  { value: "سائق عائلي", label: "سائق عائلي", subtitle: "Family Driver", category: "DOMESTIC", keywords: ["سائق", "family driver"] },
+  { value: "مربية أطفال", label: "مربية أطفال", subtitle: "Nanny / Babysitter", category: "DOMESTIC", keywords: ["حاضنة", "اطفال", "nanny", "babysitter"] },
+  { value: "طباخة منزلية", label: "طباخة منزلية", subtitle: "Home Cook", category: "DOMESTIC", keywords: ["طباخ منزلي", "طاهية منزلية", "طاهيه منزليه", "طباخه منزليه", "home cook"] },
+  { value: "رعاية كبار السن", label: "رعاية كبار السن", subtitle: "Elderly Caregiver", category: "DOMESTIC", keywords: ["ممرضة منزلية", "كبار السن", "caregiver"] },
+  { value: "عاملة عناية شخصية منزلية", label: "عاملة عناية شخصية منزلية", subtitle: "Home Personal Care Worker (Musaned)", category: "DOMESTIC", keywords: ["عناية شخصية", "عنايه شخصيه", "مساند", "personal care"] },
+  { value: "مساعد شخصي", label: "مساعد شخصي", subtitle: "Personal Assistant (Musaned)", category: "DOMESTIC", keywords: ["مساعد شخصي", "مساعدة شخصية", "personal assistant"] },
+  { value: "أخصائي نطق وتخاطب منزلي / رعاية خاصة", label: "أخصائي نطق وتخاطب منزلي / رعاية خاصة", subtitle: "Home Special Needs Caregiver", category: "DOMESTIC", keywords: ["ذوي احتياجات خاصة", "تخاطب", "نطق", "special needs"] },
+  { value: "ممرض / ممرضة منزلية", label: "ممرض / ممرضة منزلية", subtitle: "Home Care Nurse", category: "DOMESTIC", keywords: ["تمريض منزلي", "رعاية منزلية", "home nurse"] },
+  { value: "عامل منزلي / سفرجي", label: "عامل منزلي / سفرجي", subtitle: "Male Domestic Worker / Butler", category: "DOMESTIC", keywords: ["عامل منزلي", "سفرجي", "مباشر", "houseboy", "butler"] },
+  { value: "خياط منزلي / خياطة منزلية", label: "خياط منزلي / خياطة منزلية", subtitle: "Home Tailor (Musaned)", category: "DOMESTIC", keywords: ["خياط منزلي", "خياطة منزلية", "تفصيل", "home tailor"] },
+  { value: "بستاني منزلي", label: "بستاني منزلي", subtitle: "Gardener", category: "DOMESTIC", keywords: ["حدائق", "بستاني", "gardener"] },
+  { value: "مزارع منزلي", label: "مزارع منزلي", subtitle: "Home Farmer", category: "DOMESTIC", keywords: ["مزارع", "زراعة", "farmer"] },
+  { value: "حارس منزلي", label: "حارس منزلي", subtitle: "Home Guard", category: "DOMESTIC", keywords: ["حارس", "أمن منزلي", "guard"] },
+  { value: "مدرب / مدربة لياقة منزلية", label: "مدرب / مدربة لياقة منزلية", subtitle: "Home Fitness Coach", category: "DOMESTIC", keywords: ["رياضة", "مدربة", "لياقة", "fitness"] },
+
+  // --- مهن الصالونات النسائية والتجميل والعناية الشخصية (تُظهر تلقائياً: نوع الخدمة) ---
+  { value: "كوافيرة شاملة", label: "كوافيرة شاملة", subtitle: "Full-Service Beautician / Salon Artist", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["كوافيره", "كوافيرة", "تجميل", "صالون", "beautician", "salon"] },
+  { value: "أخصائية تصفيف وتسريح شعر", label: "أخصائية تصفيف وتسريح شعر", subtitle: "Hair Stylist / Blowdry & Updos", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["شعر", "تسريح", "استشوار", "سشوار", "hair stylist", "blowdry"] },
+  { value: "أخصائية قص وصبغ وعلاجات شعر", label: "أخصائية قص وصبغ وعلاجات شعر", subtitle: "Hair Colorist, Cut & Keratin Specialist", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["صبغة", "صبغ", "قص شعر", "بروتين", "كيراتين", "معالجات شعر", "hair color", "keratin"] },
+  { value: "أخصائية مناكير وبديكير وأظافر", label: "أخصائية مناكير وبديكير وأظافر", subtitle: "Nail Technician (Manicure & Pedicure)", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["مناكير", "منيكير", "بديكير", "تقليم", "أظافر", "اظافر", "nail", "manicure", "pedicure"] },
+  { value: "أخصائية تركيب جل وأكريليك أظافر", label: "أخصائية تركيب جل وأكريليك أظافر", subtitle: "Gel, Acrylic & Nail Art Specialist", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["جل", "اكريليك", "أكريليك", "تركيب أظافر", "nail art", "acrylic", "gel nails"] },
+  { value: "خبيرة مكياج وميك آب", label: "خبيرة مكياج وميك آب", subtitle: "Makeup Artist / Bridal Makeup", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["مكياج", "ميك اب", "ميك آب", "عرائس", "makeup", "mua"] },
+  { value: "أخصائية عناية بالبشرة وتنظيف بشرة", label: "أخصائية عناية بالبشرة وتنظيف بشرة", subtitle: "Esthetician / Facial & Skin Care", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["بشرة", "بشره", "تنظيف بشرة", "فيشل", "هايدرافيشل", "facial", "skin care", "esthetician"] },
+  { value: "أخصائية إزالة شعر وواكس وشمع", label: "أخصائية إزالة شعر وواكس وشمع", subtitle: "Waxing, Sugaring & Hair Removal Specialist", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["ازالة شعر", "إزالة شعر", "واكس", "شمع", "حلاوة", "wax", "hair removal"] },
+  { value: "أخصائية تركيب رموش ورفع حواجب", label: "أخصائية تركيب رموش ورفع حواجب", subtitle: "Lash Extensions & Brow Lamination Artist", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["رموش", "حواجب", "تشكيل حواجب", "لاشنق", "lash", "brow", "eyelash"] },
+  { value: "أخصائية حناء ونقش حناء", label: "أخصائية حناء ونقش حناء", subtitle: "Henna Artist", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["حناء", "حنا", "نقش", "henna"] },
+  { value: "أخصائية مساج واسترخاء وسبا", label: "أخصائية مساج واسترخاء وسبا", subtitle: "Spa & Massage Therapist", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["مساج", "سبا", "تدليك", "استرخاء", "spa", "massage", "therapist"] },
+  { value: "أخصائية حمام مغربي وتجهيز عرائس", label: "أخصائية حمام مغربي وتجهيز عرائس", subtitle: "Moroccan Bath & Bridal Care Specialist", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["حمام مغربي", "حمام تركي", "عرائس", "تجهيز عرائس", "moroccan bath", "bridal"] },
+  { value: "أخصائية ضفائر وتجديل شعر", label: "أخصائية ضفائر وتجديل شعر", subtitle: "Hair Braiding & Textured Hair Specialist", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["ضفائر", "تجديل", "كيرلي", "braids", "braiding"] },
+  { value: "مصففة صالون أطفال", label: "مصففة صالون أطفال", subtitle: "Kids Salon Stylist", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["صالون اطفال", "قص اطفال", "kids salon"] },
+  { value: "حلاق رجالي / كوافير", label: "حلاق رجالي / كوافير", subtitle: "Men's Barber / Hair Stylist", category: "BEAUTY_SALON", isBeautySalon: true, keywords: ["حلاق", "حلاقة", "صالون رجالي", "barber", "haircut"] },
+
+  // --- المهن التجارية والفنية والطبية والضيافة (المنشآت والشركات) ---
+  { value: "عامل نظافة / عاملة نظافة", label: "عامل نظافة / عاملة نظافة", subtitle: "Cleaner", category: "COMMERCIAL", keywords: ["تنظيف", "نظافة", "cleaner"] },
+  { value: "عامل مستودع", label: "عامل مستودع", subtitle: "Warehouse Worker", category: "COMMERCIAL", keywords: ["مستودع", "تخزين", "warehouse"] },
+  { value: "عامل تحميل وتنزيل", label: "عامل تحميل وتنزيل", subtitle: "Loader", category: "COMMERCIAL", keywords: ["تحميل", "تنزيل", "loader"] },
+  { value: "عامل زراعي", label: "عامل زراعي", subtitle: "Agricultural Worker", category: "COMMERCIAL", keywords: ["مزرعة", "زراعة", "farm"] },
+  { value: "سائق شاحنة / نقل ثقيل", label: "سائق شاحنة / نقل ثقيل", subtitle: "Heavy Truck Driver", category: "COMMERCIAL", keywords: ["تريلا", "شاحنة", "نقل", "truck driver"] },
+  { value: "سائق توصيل", label: "سائق توصيل", subtitle: "Delivery Driver", category: "COMMERCIAL", keywords: ["مندوب توصيل", "delivery"] },
+  { value: "مقدم طعام / نادل", label: "مقدم طعام / نادل", subtitle: "Waiter / Server", category: "COMMERCIAL", keywords: ["نادل", "كابتن صالة", "مطعم", "waiter"] },
+  { value: "طباخ / شيف مطعم", label: "طباخ / شيف مطعم", subtitle: "Restaurant Chef", category: "COMMERCIAL", keywords: ["شيف", "طباخ", "مطعم", "chef", "cook"] },
+  { value: "باريستا / محضر قهوة", label: "باريستا / محضر قهوة", subtitle: "Barista", category: "COMMERCIAL", keywords: ["كافيه", "قهوة", "باريستا", "barista"] },
+  { value: "عامل مغسلة", label: "عامل مغسلة", subtitle: "Laundry Worker", category: "COMMERCIAL", keywords: ["مغسلة", "كوي", "laundry"] },
+  { value: "بائع / موظف مبيعات", label: "بائع / موظف مبيعات", subtitle: "Sales Associate", category: "COMMERCIAL", keywords: ["كاشير", "مبيعات", "معرض", "sales"] },
+  { value: "موظف استقبال / ضيافة فندقية", label: "موظف استقبال / ضيافة فندقية", subtitle: "Receptionist / Hospitality", category: "COMMERCIAL", keywords: ["استقبال", "فندق", "ضيافة", "receptionist"] },
+  { value: "ممرض / ممرضة", label: "ممرض / ممرضة", subtitle: "Nurse", category: "COMMERCIAL", keywords: ["تمريض", "مستشفى", "عيادة", "nurse"] },
+  { value: "فني كهرباء", label: "فني كهرباء", subtitle: "Electrician", category: "COMMERCIAL", keywords: ["كهربائي", "صيانة", "electrician"] },
+  { value: "فني سباكة", label: "فني سباكة", subtitle: "Plumber", category: "COMMERCIAL", keywords: ["سباك", "صيانة", "plumber"] },
+  { value: "فني تكييف وتبريد", label: "فني تكييف وتبريد", subtitle: "HVAC Technician", category: "COMMERCIAL", keywords: ["تكييف", "تبريد", "hvac"] },
+  { value: "فني صيانة عامة", label: "فني صيانة عامة", subtitle: "General Maintenance Tech", category: "COMMERCIAL", keywords: ["صيانة", "فني", "maintenance"] },
+  { value: "نجار / حداد / دهان", label: "نجار / حداد / دهان", subtitle: "Carpenter / Welder / Painter", category: "COMMERCIAL", keywords: ["نجار", "حداد", "دهان", "carpenter", "welder"] },
+  { value: "عامل بناء / مقاولات", label: "عامل بناء / مقاولات", subtitle: "Construction Worker", category: "COMMERCIAL", keywords: ["بناء", "مقاولات", "construction"] },
+  { value: "خياط / خياطة مشغل", label: "خياط / خياطة مشغل", subtitle: "Salon / Atelier Tailor", category: "COMMERCIAL", keywords: ["خياطة", "مشغل", "تفصيل", "tailor"] },
 ];
+
+export interface CustomProfessionRecord {
+  value: string;
+  label: string;
+  subtitle?: string;
+  isBeautySalon: boolean;
+  createdAt: string;
+}
+
+export function loadCustomProfessions(): CustomProfessionRecord[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_PROFESSIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (x): x is CustomProfessionRecord =>
+        Boolean(x && typeof x.value === "string" && x.value.trim() && typeof x.isBeautySalon === "boolean")
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomProfession(params: {
+  name: string;
+  isBeautySalon: boolean;
+  subtitle?: string;
+}): CustomProfessionRecord[] {
+  const cleanName = params.name.trim();
+  if (!cleanName) return loadCustomProfessions();
+  const norm = normalizeArabicSearch(cleanName);
+  const existing = loadCustomProfessions();
+  const filtered = existing.filter((p) => normalizeArabicSearch(p.value) !== norm);
+  const entry: CustomProfessionRecord = {
+    value: cleanName,
+    label: cleanName,
+    subtitle:
+      params.subtitle?.trim() ||
+      (params.isBeautySalon ? "Beauty & Salon (Custom)" : "Custom Profession"),
+    isBeautySalon: params.isBeautySalon,
+    createdAt: new Date().toISOString(),
+  };
+  const next = [entry, ...filtered];
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(CUSTOM_PROFESSIONS_STORAGE_KEY, JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent("wasit:professions-updated", { detail: entry }));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return next;
+}
+
+export function getAllProfessionsCatalog(): ReferenceCatalogItem[] {
+  const custom = loadCustomProfessions();
+  const seen = new Set(STANDARD_PROFESSIONS.map((p) => normalizeArabicSearch(p.value)));
+  const merged: ReferenceCatalogItem[] = [...STANDARD_PROFESSIONS];
+  for (const c of custom) {
+    const norm = normalizeArabicSearch(c.value);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    merged.push({
+      value: c.value,
+      label: c.label,
+      subtitle: c.subtitle,
+      category: c.isBeautySalon ? "BEAUTY_SALON" : "COMMERCIAL",
+      isBeautySalon: c.isBeautySalon,
+      isCustom: true,
+      keywords: [c.value, c.isBeautySalon ? "تجميل صالون beauty salon" : ""],
+    });
+  }
+  return merged;
+}
+
+export function isRegisteredBeautyProfession(professionName?: string | null): boolean {
+  const norm = normalizeArabicSearch(professionName || "");
+  if (!norm) return false;
+  const stdHit = STANDARD_PROFESSIONS.find(
+    (p) =>
+      p.isBeautySalon &&
+      (normalizeArabicSearch(p.value) === norm ||
+        (p.subtitle && normalizeArabicSearch(p.subtitle) === norm))
+  );
+  if (stdHit) return true;
+  const customHit = loadCustomProfessions().find(
+    (p) => p.isBeautySalon && normalizeArabicSearch(p.value) === norm
+  );
+  return Boolean(customHit);
+}
+
+export function isProfessionKnownInCatalog(professionName?: string | null): boolean {
+  const norm = normalizeArabicSearch(professionName || "");
+  if (!norm) return true;
+  return getAllProfessionsCatalog().some(
+    (p) =>
+      normalizeArabicSearch(p.value) === norm ||
+      normalizeArabicSearch(p.label) === norm ||
+      (p.subtitle && normalizeArabicSearch(p.subtitle) === norm)
+  );
+}
 
 export const STANDARD_RELIGIONS: ReferenceCatalogItem[] = [
   { value: "مسلم / مسلمة", label: "مسلم / مسلمة", subtitle: "Muslim", keywords: ["مسلم", "مسلمة", "الاسلام", "islam", "muslim"] },

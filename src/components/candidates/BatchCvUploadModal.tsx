@@ -15,9 +15,10 @@ import {
 } from "lucide-react";
 import { apiRequest } from "../../lib/api";
 import type { ExperienceCalculationSource, ParsedCvEvidence, ParsedCvResult } from "../../shared/types";
-import { STANDARD_PROFESSIONS, STANDARD_RELIGIONS, WORLD_NATIONALITIES } from "../../shared/referenceCatalog.ts";
+import { STANDARD_RELIGIONS, WORLD_NATIONALITIES } from "../../shared/referenceCatalog.ts";
 import { SmartCombobox } from "../ui/SmartCombobox.tsx";
 import { CandidateExtraFieldsSection } from "./CandidateExtraFieldsSection.tsx";
+import { BeautyServiceTypeField, useProfessionsCatalog } from "./BeautyServiceTypeField.tsx";
 import {
   EMPTY_CANDIDATE_EXTRA_FIELDS,
   buildCandidateExtraPayload,
@@ -175,6 +176,7 @@ export function BatchCvUploadModal({
   onSuccess,
 }: BatchCvUploadModalProps) {
   const t = (ar: string, en: string) => (lang === "ar" ? ar : en);
+  const professionsCatalog = useProfessionsCatalog();
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -704,11 +706,20 @@ export function BatchCvUploadModal({
                       allowCustom
                       value={singleForm.profession}
                       onChange={(v) => updateSingle("profession", v)}
-                      options={STANDARD_PROFESSIONS}
+                      options={professionsCatalog}
                       placeholder={t("غير محدد / اختر المهنة...", "Not specified / Select profession...")}
                     />
                     {renderFieldHint("profession", singleForm.profession)}
                   </Field>
+                  <div className="sm:col-span-2">
+                    <BeautyServiceTypeField
+                      profession={singleForm.profession}
+                      secondaryProfession={singleExtra.secondaryProfession}
+                      value={singleExtra.serviceDeliveryType}
+                      onChange={(next) => setSingleExtra((prev) => ({ ...prev, serviceDeliveryType: next }))}
+                      lang={lang}
+                    />
+                  </div>
                   <Field label={t("تاريخ الميلاد", "Date of Birth")}>
                     <LatinDateInput
                       value={singleForm.dateOfBirth}
@@ -824,6 +835,8 @@ export function BatchCvUploadModal({
                   onChange={setSingleExtra}
                   lang={lang}
                   defaultOpen
+                  profession={singleForm.profession}
+                  hideBeautyServiceType
                 />
 
                 {/* Live Parsed Original-Language Markdown Box */}

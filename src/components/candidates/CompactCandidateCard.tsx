@@ -32,6 +32,11 @@ import {
   Video,
 } from "lucide-react";
 import type { CandidateDocumentType, ProtectedDocument } from "../../shared/types";
+import {
+  formatShortLatinDateTime,
+  getServiceDeliveryLabel,
+  isBeautyOrSalonProfession,
+} from "../../shared/candidateIntakeCatalog.ts";
 import { CANDIDATE_DOC_CHECKLIST } from "../../lib/documentClassifier.ts";
 import { StatusText } from "../ui";
 import type {
@@ -257,6 +262,26 @@ export function CompactCandidateCard({
                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-md">
                   <Award className="w-3 h-3" />
                   {t("خبرة خليجية", "GCC")}
+                </span>
+              )}
+              {isBeautyOrSalonProfession(candidate.profession, candidate.secondaryProfession) &&
+                candidate.serviceDeliveryType && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded-md">
+                    {getServiceDeliveryLabel(candidate.serviceDeliveryType, lang)}
+                  </span>
+                )}
+              {documents.some((d) => d.docType === "PORTFOLIO") && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded-md tabular-nums">
+                  <Sparkles className="w-3 h-3" />
+                  {t(
+                    `أعمال سابقة (${documents.filter((d) => d.docType === "PORTFOLIO").length})`,
+                    `Portfolio (${documents.filter((d) => d.docType === "PORTFOLIO").length})`
+                  )}
+                </span>
+              )}
+              {candidate.createdAt && (
+                <span className="text-[10.5px] font-mono text-slate-400 tabular-nums" dir="ltr" title={t("تاريخ الإضافة", "Added Date")}>
+                  {t("أضيف:", "Added:")} {formatShortLatinDateTime(candidate.createdAt, true)}
                 </span>
               )}
               {candidate.hasVideo && (
@@ -657,6 +682,8 @@ export function CompactCandidateCard({
                       return <ShieldCheck className="w-3 h-3 shrink-0" />;
                     case "VIDEO":
                       return <Video className="w-3 h-3 shrink-0" />;
+                    case "PORTFOLIO":
+                      return <Sparkles className="w-3 h-3 shrink-0" />;
                     default:
                       return <FileText className="w-3 h-3 shrink-0" />;
                   }
@@ -715,7 +742,9 @@ export function CompactCandidateCard({
                                 accept={
                                   item.docType === "VIDEO"
                                     ? "video/mp4,video/webm,video/quicktime,video/*"
-                                    : ".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.xlsx,.xls,.csv"
+                                    : item.docType === "PORTFOLIO"
+                                      ? "image/*,video/*,.mp4,.mov,.webm,.jpg,.jpeg,.png,.webp"
+                                      : ".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.xlsx,.xls,.csv"
                                 }
                                 className="hidden"
                                 onChange={(e) => {

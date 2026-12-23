@@ -21,10 +21,12 @@ import { BTN_TEAL, INPUT_CLS } from "../components/ui.tsx";
 import { sanitizeLatinNumberInput, toLatinDigits } from "../shared/latinDigits.ts";
 import { SmartCombobox } from "../components/ui/SmartCombobox.tsx";
 import {
-  STANDARD_PROFESSIONS,
   STANDARD_RELIGIONS,
   WORLD_NATIONALITIES,
 } from "../shared/referenceCatalog.ts";
+import { isBeautyOrSalonProfession } from "../shared/candidateIntakeCatalog.ts";
+import { BeautyServiceTypeField, useProfessionsCatalog } from "../components/candidates/BeautyServiceTypeField.tsx";
+import type { ServiceDeliveryType } from "../shared/types.ts";
 
 interface QueuedIntakeFile {
   id: string;
@@ -106,6 +108,7 @@ const QUICK_UPLOAD_SLOTS: Array<{
   { docType: "VIDEO", labelAr: "فيديو تعريفي", labelEn: "Intro Video", accept: ".mp4,.webm,.mov" },
   { docType: "EXPERIENCE_CERT", labelAr: "شهادات خبرة", labelEn: "Certificates", accept: ".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx" },
   { docType: "DRIVING_LICENSE", labelAr: "رخصة قيادة", labelEn: "Driving License", accept: ".pdf,.png,.jpg,.jpeg,.webp" },
+  { docType: "PORTFOLIO", labelAr: "الأعمال السابقة (صور / فيديو)", labelEn: "Previous Work (Photos / Video)", accept: "image/*,video/*,.mp4,.mov,.webm,.jpg,.jpeg,.png,.webp" },
 ];
 
 function computeAgeFromDobClient(dob: string): number | null {
@@ -205,6 +208,8 @@ export function PublicIntakeView({ token }: { token: string }) {
   const [expectedSalarySar, setExpectedSalarySar] = useState("");
   const [availabilityToTravel, setAvailabilityToTravel] = useState("فوراً");
   const [hasDrivingLicense, setHasDrivingLicense] = useState(false);
+  const professionsCatalog = useProfessionsCatalog();
+  const [serviceDeliveryType, setServiceDeliveryType] = useState<ServiceDeliveryType | "">("");
 
   // 5. Languages & Skills
   const [arabicLevel, setArabicLevel] = useState("");
@@ -267,9 +272,9 @@ export function PublicIntakeView({ token }: { token: string }) {
   ) => {
     const selected = Array.from(e.target.files || []);
     e.target.value = "";
-    const remaining = Math.max(0, 10 - files.length);
+    const remaining = Math.max(0, 14 - files.length);
     if (remaining === 0) {
-      setSubmitError(t("الحد الأقصى 10 مرفقات لكل طلب", "Maximum 10 files per application"));
+      setSubmitError(t("الحد الأقصى 14 مرفق لكل طلب", "Maximum 14 files per application"));
       return;
     }
     for (const file of selected.slice(0, remaining)) {
@@ -403,6 +408,9 @@ export function PublicIntakeView({ token }: { token: string }) {
           expectedSalarySar: expectedSalarySar.trim() ? Number(expectedSalarySar) : null,
           availabilityToTravel: availabilityToTravel || null,
           hasDrivingLicense,
+          serviceDeliveryType: isBeautyOrSalonProfession(profession, secondaryProfession)
+            ? serviceDeliveryType || null
+            : null,
           arabicLevel: arabicLevel || null,
           englishLevel: englishLevel || null,
           otherLanguages: otherLanguages.trim() || null,
@@ -929,7 +937,7 @@ export function PublicIntakeView({ token }: { token: string }) {
                     required
                     value={profession}
                     onChange={setProfession}
-                    options={STANDARD_PROFESSIONS}
+                    options={professionsCatalog}
                     allowCustom
                     placeholder={t("ابحث أو اكتب المهنة...", "Search or enter profession...")}
                     inputClassName={INPUT_CLS}
@@ -938,15 +946,25 @@ export function PublicIntakeView({ token }: { token: string }) {
 
                 <div>
                   <label className="block font-bold text-[#0F2933] mb-1">
-                    مهنة إضافية إن وجدت <span className="font-normal text-slate-400">(Secondary Job)</span>
+                    مهنة إضافية إن وجدت <span className="font-normal text-slate-400">(Secondary / Multi Job)</span>
                   </label>
                   <SmartCombobox
                     value={secondaryProfession}
                     onChange={setSecondaryProfession}
-                    options={STANDARD_PROFESSIONS}
+                    options={professionsCatalog}
                     allowCustom
-                    placeholder={t("اختياري...", "Optional...")}
+                    placeholder={t("اختياري — أو افصل بين المهن بفاصلة...", "Optional — separate multiple by comma...")}
                     inputClassName={INPUT_CLS}
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <BeautyServiceTypeField
+                    profession={profession}
+                    secondaryProfession={secondaryProfession}
+                    value={serviceDeliveryType}
+                    onChange={setServiceDeliveryType}
+                    lang={lang}
                   />
                 </div>
 
@@ -1150,7 +1168,7 @@ export function PublicIntakeView({ token }: { token: string }) {
             <SectionCard step={6} icon={<UploadCloud className="w-4 h-4" />} titleAr="المرفقات والمستندات" titleEn="Documents & Confirmation">
               <div className="space-y-3.5 text-xs">
                 <p className="text-[11px] text-slate-500">
-                  يمكنك رفع حتى <strong>10 ملفات</strong> (بحد أقصى <strong>5MB</strong> للملف الواحد). اختر نوع المرفق بالأسفل لرفعه وتصنيفه مباشرة:
+                  يمكنك رفع حتى <strong>14 ملفاً</strong> (بحد أقصى <strong>5MB</strong> للملف الواحد). اختر نوع المرفق بالأسفل لرفعه وتصنيفه مباشرة، ويمكنك إضافة صور أو فيديو للأعمال السابقة:
                 </p>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">

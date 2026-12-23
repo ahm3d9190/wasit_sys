@@ -16,6 +16,7 @@ import {
   Eye,
   FileCheck,
   FolderOpen,
+  Lock,
   MessageCircle,
   Paperclip,
   Pin,
@@ -23,13 +24,15 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  UploadCloud,
   UserCheck,
   XCircle,
 } from "lucide-react";
 import type { ExternalProcedureSettings } from "../../shared/types";
+import { formatShortLatinDateTime } from "../../shared/candidateIntakeCatalog.ts";
 import { localizeNationality, localizeStatus, useI18n } from "../../i18n";
 import { StatusText } from "../ui";
-import { downloadProtectedFile } from "../../lib/api";
+import { apiRequest, downloadProtectedFile, fileToBase64 } from "../../lib/api";
 import {
   ATTACHMENT_CATEGORY_LABELS,
   CANCELLATION_REASON_LABELS,
@@ -62,6 +65,7 @@ interface ProcedureCardProps {
   onQuickViewClient?: (proc: EnrichedProcedure) => void;
   onQuickViewEmployee?: (proc: EnrichedProcedure) => void;
   onVerifyMusaned?: (proc: EnrichedProcedure) => void;
+  onRefreshProcedures?: () => void;
   onToast: (tone: "success" | "error" | "info", msg: string) => void;
   open?: boolean;
   pinned?: boolean;
@@ -88,6 +92,7 @@ export function ProcedureCard({
   onQuickViewClient,
   onQuickViewEmployee,
   onVerifyMusaned,
+  onRefreshProcedures,
   onToast,
   open: controlledOpen,
   pinned: controlledPinned,
@@ -99,6 +104,58 @@ export function ProcedureCard({
   const [localOpen, setLocalOpen] = useState(highlighted);
   const [localPinned, setLocalPinned] = useState(highlighted);
   const [showProcedureLog, setShowProcedureLog] = useState(false);
+  const [musanedMenuOpen, setMusanedMenuOpen] = useState(false);
+  const [uploadingMusanedReport, setUploadingMusanedReport] = useState(false);
+  const musanedCloseTimerRef = useRef<number | null>(null);
+  const musanedFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const openMusanedMenu = () => {
+    if (musanedCloseTimerRef.current) {
+      window.clearTimeout(musanedCloseTimerRef.current);
+      musanedCloseTimerRef.current = null;
+    }
+    setMusanedMenuOpen(true);
+  };
+  const scheduleCloseMusanedMenu = () => {
+    if (musanedCloseTimerRef.current) window.clearTimeout(musanedCloseTimerRef.current);
+    musanedCloseTimerRef.current = window.setTimeout(() => setMusanedMenuOpen(false), 180);
+  };
+
+  const handleUploadMusanedReport = async (file: File | null) => {
+    if (!file) return;
+    setUploadingMusanedReport(true);
+    try {
+      const contentBase64 = await fileToBase64(file);
+      await apiRequest(`/procedures/${p.id}/attachments`, {
+        method: "POST",
+        body: {
+          fileName: file.name,
+          fileBase64: contentBase64,
+          category: "MUSANED_REPORT",
+          docType: "OTHER",
+        },
+      });
+      setMusanedMenuOpen(false);
+      onToast(
+        "success",
+        lang === "ar"
+          ? `تم رفع تقرير مساند (${file.name}) بنجاح بدون اشتراط رقم الهوية`
+          : `Musaned report (${file.name}) uploaded successfully`
+      );
+      onRefreshProcedures?.();
+    } catch (err) {
+      onToast(
+        "error",
+        err instanceof Error
+          ? err.message
+          : lang === "ar"
+            ? "تعذر رفع تقرير مساند"
+            : "Failed to upload Musaned report"
+      );
+    } finally {
+      setUploadingMusanedReport(false);
+    }
+  };
 
   const open = controlledOpen !== undefined ? controlledOpen : localOpen;
   const pinned = controlledPinned !== undefined ? controlledPinned : localPinned;
@@ -353,6 +410,16 @@ export function ProcedureCard({
                 </>
               )}
 
+              {p.createdAt && (
+                <>
+                  <span className="text-slate-300">·</span>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 tabular-nums" dir="ltr">
+                    <Clock className="h-3 w-3 text-slate-400 shrink-0" />
+                    <span>{formatShortLatinDateTime(p.createdAt, true)}</span>
+                  </span>
+                </>
+              )}
+
               {p.sla.pingCountInStage > 0 && !isClosed && (
                 <>
                   <span className="text-slate-300">·</span>
@@ -552,9 +619,22 @@ export function ProcedureCard({
         <div className="border-t border-slate-100 bg-slate-50/50 px-4 py-4 space-y-4">
           {/* Visual 6-Stage Milestone Pipeline */}
           <div>
-            <div className="flex items-center justify-between mb-2">
+            <input
+              ref={musanedFileInputRef}
+              type="file"
+              accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0] || null;
+                e.target.value = "";
+                void handleUploadMusanedReport(file);
+              }}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <span className="text-[11px] font-bold text-[#17243A]">
-                {lang === "ar" ? "مسار الإجراء الخارجي (6 مراحل)" : "6-Stage External Pipeline"}
+                {lang === "ar"
+                  ? "مسار الإجراء الخارجي (6 مراحل — بالتسلسل)"
+                  : "6-Stage External Pipeline (Sequential)"}
               </span>
               {p.cancellationReason && (
                 <span className="text-[11px] font-semibold text-rose-700">
@@ -567,6 +647,7 @@ export function ProcedureCard({
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
               {PIPELINE_MILESTONES.map((step, idx) => {
+                const isMusanedStep = step.key === "GOV_AUTH_PENDING";
                 const skipMeta = p.skippedStages?.[step.key];
                 const isSkipped = skipMeta?.status === "skipped_with_note";
                 const isDone =
@@ -580,53 +661,212 @@ export function ProcedureCard({
                 const isStepError =
                   (progress.isMedicalFailed && idx === 1) ||
                   (isCurrent && p.sla.slaStatus === "OVERDUE");
+                const isLocked =
+                  !progress.isHandedOver &&
+                  !progress.isCancelled &&
+                  !isMusanedStep &&
+                  idx > progress.currentIndex + 1;
+                const prevStepLabel =
+                  idx > 0
+                    ? lang === "ar"
+                      ? PIPELINE_MILESTONES[idx - 1].labelAr
+                      : PIPELINE_MILESTONES[idx - 1].labelEn
+                    : "";
 
                 const stageTooltip = isSkipped
                   ? `${lang === "ar" ? "تم التخطي — السبب:" : "Skipped — Reason:"} ${skipMeta.skipReason} (${skipMeta.skippedByName})`
-                  : isDone
-                    ? `${step.labelAr} (${lang === "ar" ? "مكتمل" : "Completed"})`
-                    : undefined;
+                  : isLocked
+                    ? lang === "ar"
+                      ? `مغلقة — يجب إتمام مرحلة «${prevStepLabel}» أولاً`
+                      : `Locked — complete "${prevStepLabel}" first`
+                    : isMusanedStep
+                      ? lang === "ar"
+                        ? "مرر أو اضغط لخيارات مساند ورفع التقرير الجاهز بدون رقم هوية"
+                        : "Hover or tap for Musaned options & direct report upload"
+                      : rbac.canUpdateStage && !isClosed
+                        ? lang === "ar"
+                          ? "اضغط لتحديث المرحلة الحالية أو التالية"
+                          : "Click to update current or next stage"
+                        : isDone
+                          ? `${step.labelAr} (${lang === "ar" ? "مكتمل" : "Completed"})`
+                          : undefined;
+
+                const musanedReportsCount = p.attachments.filter(
+                  (a) => a.category === "MUSANED_REPORT" || a.category === "MUSANED_CONTRACT"
+                ).length;
 
                 return (
                   <div
                     key={step.key}
-                    data-tooltip={stageTooltip}
-                    className={`relative rounded-lg border px-2.5 py-2 text-xs transition ${
-                      isSkipped
-                        ? "border-amber-300 bg-amber-50 text-amber-900 font-semibold"
-                        : isDone
-                          ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
-                          : isStepError
-                            ? "border-rose-300 bg-rose-50 text-rose-900"
-                            : isCurrent
-                              ? "border-[#167D83] bg-white text-[#17243A] font-bold"
-                              : "border-slate-200 bg-white/60 text-slate-400"
-                    }`}
+                    className="relative"
+                    onMouseEnter={isMusanedStep ? openMusanedMenu : undefined}
+                    onMouseLeave={isMusanedStep ? scheduleCloseMusanedMenu : undefined}
                   >
-                    {isSkipped && (
-                      <span
-                        className="absolute -top-1.5 -end-1.5 w-4 h-4 rounded-full bg-amber-500 text-white text-[10px] font-extrabold flex items-center justify-center shadow-xs"
-                        aria-label={lang === "ar" ? "مرحلة متخطاة بملاحظة" : "Skipped with note"}
-                      >
-                        ?
-                      </span>
-                    )}
-                    <div className="flex items-center gap-1.5">
-                      {isDone ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                      ) : isStepError ? (
-                        <XCircle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
-                      ) : isCurrent ? (
-                        <Clock className="h-3.5 w-3.5 text-[#167D83] shrink-0" />
-                      ) : (
-                        <span className="text-[10px] font-mono tabular-nums text-slate-400">
-                          {idx + 1}
+                    <button
+                      type="button"
+                      data-tooltip={!isMusanedStep || !musanedMenuOpen ? stageTooltip : undefined}
+                      aria-disabled={isLocked}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (isMusanedStep) {
+                          setMusanedMenuOpen((prev) => !prev);
+                        } else if (isLocked) {
+                          onToast(
+                            "info",
+                            lang === "ar"
+                              ? `يجب تنفيذ المراحل بالتسلسل — أكمل مرحلة «${prevStepLabel}» أولاً.`
+                              : `Complete "${prevStepLabel}" before advancing to this stage.`
+                          );
+                        } else if (rbac.canUpdateStage && !isClosed) {
+                          onOpenStageUpdate(p);
+                        }
+                      }}
+                      className={`w-full relative rounded-lg border px-2.5 py-2 text-xs text-start transition ${
+                        isLocked
+                          ? "border-dashed border-slate-200 bg-slate-100/80 text-slate-400 cursor-not-allowed opacity-80"
+                          : isSkipped
+                            ? "border-amber-300 bg-amber-50 text-amber-900 font-semibold hover:bg-amber-100 cursor-pointer"
+                            : isDone
+                              ? "border-emerald-200 bg-emerald-50/70 text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                              : isStepError
+                                ? "border-rose-300 bg-rose-50 text-rose-900 hover:bg-rose-100 cursor-pointer"
+                                : isCurrent
+                                  ? "border-[#167D83] bg-white text-[#17243A] font-bold hover:bg-teal-50/60 cursor-pointer"
+                                  : "border-slate-200 bg-white/80 text-slate-600 hover:border-[#167D83]/50 hover:text-[#17243A] cursor-pointer"
+                      }`}
+                    >
+                      {isSkipped && (
+                        <span
+                          className="absolute -top-1.5 -end-1.5 w-4 h-4 rounded-full bg-amber-500 text-white text-[10px] font-extrabold flex items-center justify-center shadow-xs"
+                          aria-label={lang === "ar" ? "مرحلة متخطاة بملاحظة" : "Skipped with note"}
+                        >
+                          ?
                         </span>
                       )}
-                      <span className="truncate font-semibold">
-                        {lang === "ar" ? step.labelAr : step.labelEn}
-                      </span>
-                    </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {isDone ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                          ) : isLocked ? (
+                            <Lock className="h-3 w-3 text-slate-400 shrink-0" />
+                          ) : isStepError ? (
+                            <XCircle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
+                          ) : isCurrent ? (
+                            <Clock className="h-3.5 w-3.5 text-[#167D83] shrink-0" />
+                          ) : (
+                            <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                              {idx + 1}
+                            </span>
+                          )}
+                          <span className="truncate font-semibold">
+                            {lang === "ar" ? step.labelAr : step.labelEn}
+                          </span>
+                        </div>
+                        {isMusanedStep && (
+                          <ChevronDown className="h-3 w-3 text-[#0F766E] shrink-0" />
+                        )}
+                      </div>
+                    </button>
+
+                    {/* Smart Musaned Decision Popover (Hover on desktop, Tap on mobile) */}
+                    {isMusanedStep && musanedMenuOpen && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute top-full mt-1.5 start-0 z-40 w-72 max-w-[85vw] rounded-xl border border-teal-200 bg-white shadow-xl p-2.5 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between px-1.5 pb-1.5 border-b border-slate-100">
+                          <span className="text-[11px] font-extrabold text-[#0F2933]">
+                            {lang === "ar" ? "خيارات مساند / التفويض" : "Musaned & Auth Actions"}
+                          </span>
+                          <span className="text-[10px] font-semibold text-teal-700 tabular-nums">
+                            {musanedReportsCount > 0
+                              ? lang === "ar"
+                                ? `${musanedReportsCount} تقرير مرفق`
+                                : `${musanedReportsCount} attached`
+                              : lang === "ar"
+                                ? "مرن — بدون هوية"
+                                : "ID optional"}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={uploadingMusanedReport}
+                          onClick={() => musanedFileInputRef.current?.click()}
+                          className="w-full flex items-center gap-2 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2.5 py-2 text-xs font-bold text-[#0F766E] text-start transition cursor-pointer"
+                        >
+                          <UploadCloud className="h-4 w-4 shrink-0" />
+                          <div className="min-w-0">
+                            <div>
+                              {uploadingMusanedReport
+                                ? lang === "ar"
+                                  ? "جارٍ رفع التقرير..."
+                                  : "Uploading report..."
+                                : lang === "ar"
+                                  ? "رفع تقرير مساند جاهز"
+                                  : "Upload Ready Musaned Report"}
+                            </div>
+                            <div className="text-[10px] font-medium text-teal-700/80">
+                              {lang === "ar"
+                                ? "PDF أو صورة — لا يتطلب رقم هوية الكفيل"
+                                : "PDF/Image — no National ID required"}
+                            </div>
+                          </div>
+                        </button>
+
+                        {onVerifyMusaned && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMusanedMenuOpen(false);
+                              onVerifyMusaned(p);
+                            }}
+                            className="w-full flex items-center gap-2 rounded-lg hover:bg-slate-50 border border-slate-200 px-2.5 py-2 text-xs font-semibold text-[#17243A] text-start transition cursor-pointer"
+                          >
+                            <ShieldCheck className="h-4 w-4 text-sky-600 shrink-0" />
+                            <span>
+                              {lang === "ar"
+                                ? "استعلام وتحقق من مساند (الهوية اختيارية)"
+                                : "Verify Musaned (ID Optional)"}
+                            </span>
+                          </button>
+                        )}
+
+                        {rbac.canUpdateStage && !isClosed && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMusanedMenuOpen(false);
+                              onOpenStageUpdate(p);
+                            }}
+                            className="w-full flex items-center gap-2 rounded-lg hover:bg-slate-50 border border-slate-200 px-2.5 py-2 text-xs font-semibold text-[#17243A] text-start transition cursor-pointer"
+                          >
+                            <RefreshCw className="h-4 w-4 text-slate-600 shrink-0" />
+                            <span>
+                              {lang === "ar"
+                                ? "تعديل المرحلة / رقم العقد يدوياً"
+                                : "Update Stage / Contract No."}
+                            </span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMusanedMenuOpen(false);
+                            onOpenAttachments(p);
+                          }}
+                          className="w-full flex items-center gap-2 rounded-lg hover:bg-slate-50 border border-slate-200 px-2.5 py-2 text-xs font-semibold text-[#17243A] text-start transition cursor-pointer"
+                        >
+                          <Paperclip className="h-4 w-4 text-slate-500 shrink-0" />
+                          <span>
+                            {lang === "ar"
+                              ? `إدارة المرفقات (${p.attachments.length})`
+                              : `Attachments (${p.attachments.length})`}
+                          </span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}

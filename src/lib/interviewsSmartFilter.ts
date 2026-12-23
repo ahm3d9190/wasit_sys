@@ -236,7 +236,180 @@ export function buildWhatsAppLink(rawPhone: string | null | undefined, message: 
   return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
 }
 
-export function buildClientInterviewReminder(
+export type InterviewMessageAudience = "CLIENT" | "DELEGATE";
+
+export interface InterviewMessageTemplate {
+  id: string;
+  nameAr: string;
+  nameEn: string;
+  audience: InterviewMessageAudience;
+  lang: Lang;
+  body: string;
+  isBuiltIn?: boolean;
+}
+
+export const INTERVIEW_TEMPLATES_STORAGE_KEY = "wasit_interview_msg_templates_v1";
+
+export const INTERNAL_CODE_PATTERN =
+  /\b(?:OFF|REQ|CND|EXT|CLI|RSV|INT|INV|QUO)-\d{4}-\d+\b|\b(?:OFF|REQ|CND|EXT|CLI|RSV|INT)-\d+\b/gi;
+
+export function detectInternalCodesInText(text: string): string[] {
+  const matches = String(text || "").match(INTERNAL_CODE_PATTERN) || [];
+  return Array.from(new Set(matches.map((m) => m.toUpperCase())));
+}
+
+export function stripInternalCodesForExternal(text: string): string {
+  return String(text || "")
+    .replace(/\s*\(\s*(?:OFF|REQ|CND|EXT|CLI|RSV|INT|INV|QUO)-\d{4}-\d+\s*\)/gi, "")
+    .replace(/\s*\[\s*(?:OFF|REQ|CND|EXT|CLI|RSV|INT|INV|QUO)-\d{4}-\d+\s*\]/gi, "")
+    .replace(/\s*(?:بخصوص العرض|عرض رقم|رقم العرض|رقم الطلب|للعرض|Offer|Request)\s*:?\s*(?:OFF|REQ|CND|EXT|CLI|RSV|INT)-\d{4}-\d+/gi, "")
+    .replace(INTERNAL_CODE_PATTERN, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/ \n/g, "\n")
+    .replace(/ :\s*$/gm, "")
+    .trim();
+}
+
+export const INTERVIEW_TEMPLATE_PLACEHOLDERS: Array<{
+  token: string;
+  labelAr: string;
+  labelEn: string;
+  audience?: InterviewMessageAudience;
+}> = [
+  { token: "{clientName}", labelAr: "اسم العميل", labelEn: "Client Name" },
+  { token: "{candidateName}", labelAr: "اسم المرشحة / المرشح", labelEn: "Candidate Name" },
+  { token: "{nationality}", labelAr: "الجنسية", labelEn: "Nationality" },
+  { token: "{profession}", labelAr: "المهنة", labelEn: "Profession" },
+  { token: "{dateTime}", labelAr: "الموعد (توقيت الرياض)", labelEn: "Date & Time (Riyadh)" },
+  { token: "{officeName}", labelAr: "اسم المكتب", labelEn: "Office Name" },
+  { token: "{meetingLine}", labelAr: "سطر رابط المقابلة (إن وجد)", labelEn: "Meeting Link Line" },
+  { token: "{localTimeLine}", labelAr: "توقيت بلد المرشحة", labelEn: "Candidate Local Time", audience: "DELEGATE" },
+];
+
+export const DEFAULT_INTERVIEW_MESSAGE_TEMPLATES: InterviewMessageTemplate[] = [
+  {
+    id: "tpl-client-reminder-ar",
+    nameAr: "تذكير موعد المقابلة (قياسي)",
+    nameEn: "Standard Interview Reminder",
+    audience: "CLIENT",
+    lang: "ar",
+    isBuiltIn: true,
+    body: `السلام عليكم أ/ {clientName}،
+تذكير ودي بموعد مقابلة الواتساب المجدولة مع {officeName}:
+- المرشح/ـة: {candidateName} ({nationality} — {profession})
+- الموعد (بتوقيت الرياض): {dateTime}{meetingLine}
+نسعد بخدمتكم، ونأمل تأكيد جاهزيتكم في الموعد.`,
+  },
+  {
+    id: "tpl-client-today-ar",
+    nameAr: "تأكيد مقابلة اليوم (مختصر)",
+    nameEn: "Today's Interview Confirmation",
+    audience: "CLIENT",
+    lang: "ar",
+    isBuiltIn: true,
+    body: `السلام عليكم أ/ {clientName}،
+نذكّركم بأن موعد مقابلتكم اليوم مع {candidateName} ({profession} — {nationality}) سيكون الساعة {dateTime} بتوقيت الرياض عبر واتساب.{meetingLine}
+نرجو التواصل في حال رغبتم بتعديل الموعد. مع تحيات {officeName}.`,
+  },
+  {
+    id: "tpl-client-30m-ar",
+    nameAr: "تذكير قبل الموعد بنصف ساعة",
+    nameEn: "30-Minute Reminder",
+    audience: "CLIENT",
+    lang: "ar",
+    isBuiltIn: true,
+    body: `السلام عليكم أ/ {clientName}،
+يتبقى وقت قصير على موعد مقابلة الواتساب مع {candidateName} ({nationality} — {profession}) عند الساعة {dateTime} بتوقيت الرياض.{meetingLine}
+بانتظار جاهزيتكم، ويسعد فريق {officeName} بخدمتكم.`,
+  },
+  {
+    id: "tpl-client-noshow-ar",
+    nameAr: "متابعة بعد عدم الرد وإعادة التنسيق",
+    nameEn: "No-Show Follow-up & Reschedule",
+    audience: "CLIENT",
+    lang: "ar",
+    isBuiltIn: true,
+    body: `السلام عليكم أ/ {clientName}،
+حاولنا التواصل معكم في موعد المقابلة المحدد مع {candidateName} ({profession}) ولم نتمكن من الوصول إليكم.
+نرحب بتحديد موعد بديل يناسبكم لإعادة تنسيق المقابلة في أقرب وقت.
+مع خالص التحية، {officeName}.`,
+  },
+  {
+    id: "tpl-client-reminder-en",
+    nameAr: "تذكير العميل (English)",
+    nameEn: "Client Interview Reminder (EN)",
+    audience: "CLIENT",
+    lang: "en",
+    isBuiltIn: true,
+    body: `Hello {clientName},
+This is a friendly reminder from {officeName} for your scheduled WhatsApp interview:
+- Candidate: {candidateName} ({nationality} — {profession})
+- Scheduled Time (Riyadh): {dateTime}{meetingLine}
+Please confirm your availability. We look forward to assisting you.`,
+  },
+  {
+    id: "tpl-delegate-reminder-en",
+    nameAr: "تذكير المندوب / المرشحة (English)",
+    nameEn: "Delegate / Candidate Reminder (EN)",
+    audience: "DELEGATE",
+    lang: "en",
+    isBuiltIn: true,
+    body: `Hello,
+Interview reminder from {officeName}:
+- Candidate: {candidateName} ({profession})
+- Riyadh Time: {dateTime}{localTimeLine}{meetingLine}
+Please ensure the candidate is ready 10 minutes before the call with a stable internet connection.`,
+  },
+  {
+    id: "tpl-delegate-reminder-ar",
+    nameAr: "تذكير المندوب / المرشحة (عربي)",
+    nameEn: "Delegate / Candidate Reminder (AR)",
+    audience: "DELEGATE",
+    lang: "ar",
+    isBuiltIn: true,
+    body: `مرحباً،
+تذكير بموعد مقابلة مرشح/ـة عبر {officeName}:
+- المرشح/ـة: {candidateName} ({profession})
+- بتوقيت الرياض: {dateTime}{localTimeLine}{meetingLine}
+يرجى التأكد من جاهزية المرشح/ـة واتصال الإنترنت قبل الموعد بـ 10 دقائق.`,
+  },
+];
+
+export function loadInterviewMessageTemplates(): InterviewMessageTemplate[] {
+  try {
+    const raw = window.localStorage.getItem(INTERVIEW_TEMPLATES_STORAGE_KEY);
+    if (!raw) return [...DEFAULT_INTERVIEW_MESSAGE_TEMPLATES];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return [...DEFAULT_INTERVIEW_MESSAGE_TEMPLATES];
+    }
+    const clean = parsed.filter(
+      (x): x is InterviewMessageTemplate =>
+        Boolean(
+          x &&
+            typeof x.id === "string" &&
+            typeof x.nameAr === "string" &&
+            typeof x.body === "string" &&
+            (x.audience === "CLIENT" || x.audience === "DELEGATE") &&
+            (x.lang === "ar" || x.lang === "en")
+        )
+    );
+    return clean.length > 0 ? clean : [...DEFAULT_INTERVIEW_MESSAGE_TEMPLATES];
+  } catch {
+    return [...DEFAULT_INTERVIEW_MESSAGE_TEMPLATES];
+  }
+}
+
+export function saveInterviewMessageTemplates(templates: InterviewMessageTemplate[]): void {
+  try {
+    window.localStorage.setItem(INTERVIEW_TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function renderInterviewMessageTemplate(
+  templateBody: string,
   iv: EnrichedInterview,
   officeName: string,
   lang: Lang
@@ -250,13 +423,38 @@ export function buildClientInterviewReminder(
     : "-";
   const meetingLine = latest?.meetingUrl
     ? lang === "ar"
-      ? `\nرابط المقابلة: ${latest.meetingUrl}`
-      : `\nMeeting Link: ${latest.meetingUrl}`
+      ? `\n- رابط المقابلة: ${latest.meetingUrl}`
+      : `\n- Meeting Link: ${latest.meetingUrl}`
     : "";
-  if (lang === "en") {
-    return `Hello ${iv.customerName},\nThis is a reminder from ${officeName} for your WhatsApp interview regarding Offer ${iv.offerCode}:\n- Candidate: ${iv.candidateName} (${iv.candidateNationality} — ${iv.candidateProfession})\n- Scheduled Time (Riyadh): ${dtStr}${meetingLine}\nThank you.`;
-  }
-  return `السلام عليكم أ/ ${iv.customerName}،\nتذكير بموعد مقابلة الواتساب من ${officeName} بخصوص العرض ${iv.offerCode}:\n- المرشحة: ${iv.candidateName} (${iv.candidateNationality} — ${iv.candidateProfession})\n- الموعد (بتوقيت الرياض): ${dtStr}${meetingLine}\nنسعد بخدمتكم.`;
+  const tzHint = getCandidateLocalTimeHint(latest?.scheduledAt, iv.candidateNationality, lang);
+  const localTimeLine = tzHint
+    ? lang === "ar"
+      ? `\n- التوقيت المحلي (${tzHint.candidateCity}): ${tzHint.candidateTime}`
+      : `\n- Local Time (${tzHint.candidateCity}): ${tzHint.candidateTime}`
+    : "";
+
+  return templateBody
+    .replace(/\{clientName\}|\{اسم_العميل\}/g, iv.customerName || "-")
+    .replace(/\{candidateName\}|\{اسم_المرشح\}|\{اسم_المرشحة\}/g, iv.candidateName || "-")
+    .replace(/\{nationality\}|\{الجنسية\}/g, iv.candidateNationality || "-")
+    .replace(/\{profession\}|\{المهنة\}/g, iv.candidateProfession || "-")
+    .replace(/\{dateTime\}|\{الموعد\}/g, dtStr)
+    .replace(/\{officeName\}|\{اسم_المكتب\}/g, officeName || "وسيط التعاون للاستقدام")
+    .replace(/\{meetingLine\}|\{رابط_المقابلة\}/g, meetingLine)
+    .replace(/\{localTimeLine\}|\{توقيت_المرشح\}/g, localTimeLine)
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function buildClientInterviewReminder(
+  iv: EnrichedInterview,
+  officeName: string,
+  lang: Lang
+): string {
+  const defaultTpl =
+    DEFAULT_INTERVIEW_MESSAGE_TEMPLATES.find((t) => t.audience === "CLIENT" && t.lang === lang) ||
+    DEFAULT_INTERVIEW_MESSAGE_TEMPLATES[0];
+  return renderInterviewMessageTemplate(defaultTpl.body, iv, officeName, lang);
 }
 
 export function buildDelegateInterviewReminder(
@@ -264,18 +462,10 @@ export function buildDelegateInterviewReminder(
   officeName: string,
   lang: Lang
 ): string {
-  const latest = iv.attempts[0];
-  const tzHint = getCandidateLocalTimeHint(latest?.scheduledAt, iv.candidateNationality, lang);
-  const dtRiyadh = latest
-    ? new Date(latest.scheduledAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })
-    : "-";
-  const localLine = tzHint ? `\n- Local Time (${tzHint.candidateCity}): ${tzHint.candidateTime}` : "";
-  const meetingLine = latest?.meetingUrl ? `\n- Call Link: ${latest.meetingUrl}` : "";
-
-  if (lang === "en") {
-    return `Hello,\nInterview reminder from ${officeName} (${iv.offerCode}):\n- Candidate: ${iv.candidateName} (${iv.candidateProfession})\n- Riyadh Time: ${dtRiyadh}${localLine}${meetingLine}\nPlease ensure candidate readiness 10 minutes before the call.`;
-  }
-  return `مرحباً،\nتذكير بموعد مقابلة مرشحة عبر ${officeName} (${iv.offerCode}):\n- المرشحة: ${iv.candidateName} (${iv.candidateProfession})\n- بتوقيت الرياض: ${dtRiyadh}${localLine}${meetingLine}\nيرجى التأكد من جاهزية المرشحة قبل الموعد بـ 10 دقائق.`;
+  const defaultTpl =
+    DEFAULT_INTERVIEW_MESSAGE_TEMPLATES.find((t) => t.audience === "DELEGATE" && t.lang === lang) ||
+    DEFAULT_INTERVIEW_MESSAGE_TEMPLATES[5];
+  return renderInterviewMessageTemplate(defaultTpl.body, iv, officeName, lang);
 }
 
 export function buildRescheduleWhatsAppNotice(
@@ -289,10 +479,11 @@ export function buildRescheduleWhatsAppNotice(
     dateStyle: "medium",
     timeStyle: "short",
   });
+  const roleLabel = iv.candidateProfession ? ` (${iv.candidateProfession})` : "";
   if (lang === "en") {
-    return `Hello ${iv.customerName},\nYour interview for Offer ${iv.offerCode} (${iv.candidateName}) with ${officeName} has been rescheduled to: ${dtStr}.\nReason: ${reason}`;
+    return `Hello ${iv.customerName},\nYour WhatsApp interview with ${iv.candidateName}${roleLabel} via ${officeName} has been rescheduled to:\n${dtStr}\nReason: ${reason}`;
   }
-  return `السلام عليكم أ/ ${iv.customerName}،\nنود إفادتكم بتحديث موعد مقابلة العرض ${iv.offerCode} (${iv.candidateName}) لدى ${officeName} إلى الموعد الجديد:\n${dtStr}\nالسبب: ${reason}`;
+  return `السلام عليكم أ/ ${iv.customerName}،\nنود إفادتكم بتحديث موعد مقابلة الواتساب مع المرشح/ـة ${iv.candidateName}${roleLabel} لدى ${officeName} إلى الموعد الجديد:\n${dtStr}\nالسبب: ${reason}`;
 }
 
 export function buildBatchScheduleWhatsApp(
@@ -307,7 +498,7 @@ export function buildBatchScheduleWhatsApp(
       dateStyle: "short",
       timeStyle: "short",
     });
-    return `${idx + 1}. ${s.candidateName} (${s.candidateNationality}) [${s.offerCode}] — ${dt}`;
+    return `${idx + 1}. ${s.candidateName} (${s.candidateNationality}) — ${dt}`;
   });
   const linkLine = meetingUrl
     ? lang === "ar"

@@ -1269,7 +1269,7 @@ export function buildWhatsAppCandidateProposalMessage(params: {
     return [
       `Hello ${clientDisplay},`,
       `Greetings from ${officeEn}.`,
-      `Regarding your recruitment request (${candidate.requestCode}), we are pleased to nominate an approved candidate who matches your criteria:`,
+      `Regarding your recruitment request, we are pleased to nominate an approved candidate who matches your criteria:`,
       ``,
       `Your Requested Requirements:`,
       `• ${reqConditions.join(" | ")}`,
@@ -1308,7 +1308,7 @@ export function buildWhatsAppCandidateProposalMessage(params: {
     `الأستاذ / ${clientDisplay} المحترم،`,
     `تحية طيبة من ${officeAr}،`,
     ``,
-    `إشارةً إلى طلب الاستقدام الخاص بكم رقم (${candidate.requestCode})، يسعدنا ترشيح مرشحة معتمدة ومتاحة تلبي شروط طلبكم بعناية:`,
+    `إشارةً إلى طلب الاستقدام الخاص بكم، يسعدنا ترشيح مرشحة معتمدة ومتاحة تلبي شروط طلبكم بعناية:`,
     ``,
     `📌 ملخص طلبكم وشروطكم:`,
     `• ${reqConditionsAr.join(" · ")}`,

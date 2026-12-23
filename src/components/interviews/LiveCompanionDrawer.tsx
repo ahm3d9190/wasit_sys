@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   X,
   Video,
@@ -17,7 +17,9 @@ import {
   buildWhatsAppLink,
   getCandidateLocalTimeHint,
   type EnrichedInterview,
+  type InterviewMessageAudience,
 } from "../../lib/interviewsSmartFilter.ts";
+import { InterviewReminderComposerModal } from "./InterviewReminderComposerModal.tsx";
 import { BTN_PRIMARY, BTN_SECONDARY, BTN_TEAL, StatusText, formatDateTime } from "../ui.tsx";
 import { useI18n } from "../../i18n.tsx";
 
@@ -92,6 +94,7 @@ export function LiveCompanionDrawer({
 }: LiveCompanionDrawerProps) {
   const { lang } = useI18n();
   const isAr = lang === "ar";
+  const [composerAudience, setComposerAudience] = useState<InterviewMessageAudience | null>(null);
 
   if (!interview) return null;
 
@@ -154,28 +157,28 @@ export function LiveCompanionDrawer({
                 {isAr ? "فتح رابط المكالمة" : "Open Call Link"}
               </a>
             ) : clientWaHref ? (
-              <a
-                href={clientWaHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => onStartCallLogged(interview)}
-                className={`${BTN_TEAL} text-xs py-1.5 px-3`}
+              <button
+                type="button"
+                onClick={() => {
+                  onStartCallLogged(interview);
+                  setComposerAudience("CLIENT");
+                }}
+                className={`${BTN_TEAL} text-xs py-1.5 px-3 cursor-pointer`}
               >
                 <MessageCircle className="h-3.5 w-3.5" />
-                {isAr ? "اتصال / واتساب العميل" : "Client WhatsApp"}
-              </a>
+                {isAr ? "تذكير / واتساب العميل" : "Client WhatsApp"}
+              </button>
             ) : null}
 
             {delegateWaHref && (
-              <a
-                href={delegateWaHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`${BTN_SECONDARY} text-xs py-1.5 px-2.5`}
+              <button
+                type="button"
+                onClick={() => setComposerAudience("DELEGATE")}
+                className={`${BTN_SECONDARY} text-xs py-1.5 px-2.5 cursor-pointer`}
               >
                 <MessageCircle className="h-3.5 w-3.5 text-[#167D83]" />
-                {isAr ? "واتساب المندوب" : "Delegate WA"}
-              </a>
+                {isAr ? "تذكير المندوب / المرشحة" : "Delegate WA"}
+              </button>
             )}
           </div>
 
@@ -326,6 +329,14 @@ export function LiveCompanionDrawer({
           )}
         </div>
       </div>
+
+      <InterviewReminderComposerModal
+        open={Boolean(composerAudience)}
+        interview={interview}
+        officeName={officeName}
+        initialAudience={composerAudience || "CLIENT"}
+        onClose={() => setComposerAudience(null)}
+      />
     </div>
   );
 }

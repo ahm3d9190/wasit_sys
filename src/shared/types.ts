@@ -820,6 +820,7 @@ export interface RequestLineItem {
   minExperienceYears?: number | null;
   maxSalarySar: number | null;
   requireGccExperience: boolean;
+  serviceDeliveryType?: ServiceDeliveryType | null;
   minHeightCm?: number | null;
   maxHeightCm?: number | null;
   minWeightKg?: number | null;
@@ -938,6 +939,8 @@ export interface CandidateIntakeToken {
   active: boolean;
 }
 
+export type ServiceDeliveryType = "HOME_SERVICE" | "SALON_ONLY" | "MULTI";
+
 export type CandidateDocumentType =
   | "CV"
   | "PASSPORT"
@@ -946,6 +949,7 @@ export type CandidateDocumentType =
   | "EXPERIENCE_CERT"
   | "DRIVING_LICENSE"
   | "POLICE_CLEARANCE"
+  | "PORTFOLIO"
   | "VIDEO"
   | "OTHER";
 
@@ -990,6 +994,7 @@ export interface CandidateRecord {
   otherLanguages?: string | null;
   availabilityToTravel?: string | null;
   hasDrivingLicense?: boolean;
+  serviceDeliveryType?: ServiceDeliveryType | null;
   applicantNotes?: string | null;
   consentConfirmed?: boolean;
   hasVideo: boolean;
@@ -1516,6 +1521,7 @@ export interface ProtectedDocument {
     | "EXPERIENCE_CERT"
     | "DRIVING_LICENSE"
     | "POLICE_CLEARANCE"
+    | "PORTFOLIO"
     | "VIDEO"
     | "HANDOVER_MINUTES"
     | "PAYMENT_PROOF"

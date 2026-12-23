@@ -34,6 +34,10 @@ import {
 } from "../../i18n.tsx";
 import type { NavigationFilter } from "../../lib/navFocus.ts";
 import { StatusText, formatDateTime } from "../ui.tsx";
+import {
+  getServiceDeliveryLabel,
+  isBeautyOrSalonProfession,
+} from "../../shared/candidateIntakeCatalog.ts";
 import type { ProtectedDocument, RequestLineItem } from "../../shared/types.ts";
 import {
   computeRequestTotals,
@@ -521,8 +525,13 @@ export function RequestCard({
                       <React.Fragment key={li.id}>
                         <tr className="hover:bg-slate-50/60">
                           <td className="px-3 py-2.5">
-                            <div className="font-bold text-[#17243A]">
-                              {localizeProfession(li.profession, lang)} — {localizeNationality(li.nationality, lang)}
+                            <div className="font-bold text-[#17243A] flex flex-wrap items-center gap-1.5">
+                              <span>{localizeProfession(li.profession, lang)} — {localizeNationality(li.nationality, lang)}</span>
+                              {isBeautyOrSalonProfession(li.profession) && li.serviceDeliveryType && (
+                                <span className="inline-flex items-center rounded-md border border-teal-200 bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-800">
+                                  {getServiceDeliveryLabel(li.serviceDeliveryType, lang)}
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-slate-500 mt-0.5">
                               {li.religion || t("أي ديانة", "Any religion")}

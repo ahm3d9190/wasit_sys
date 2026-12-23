@@ -176,6 +176,8 @@ export const CANCELLATION_REASON_LABELS: Record<
 
 export const ATTACHMENT_CATEGORY_LABELS: Record<string, { ar: string; en: string }> = {
   GOV_AUTH_PENDING: { ar: "عقد مساند / تفويض", en: "Musaned / Gov Auth" },
+  MUSANED_REPORT: { ar: "تقرير مساند الجاهز", en: "Musaned Report" },
+  MUSANED_CONTRACT: { ar: "عقد مساند", en: "Musaned Contract" },
   MEDICAL_CHECK: { ar: "نتيجة الفحص الطبي", en: "Medical Result" },
   MEDICAL_FAILED: { ar: "تقرير عدم اللياقة الطبية", en: "Medical Unfit Report" },
   VISA_ISSUED: { ar: "نسخة التأشيرة", en: "Visa Copy" },
@@ -185,6 +187,220 @@ export const ATTACHMENT_CATEGORY_LABELS: Record<string, { ar: string; en: string
   HANDOVER_MINUTES: { ar: "محضر التسليم الرسمي الموقع", en: "Signed Handover Minutes" },
   MEDICAL: { ar: "مرفق طبي", en: "Medical Document" },
   OTHER: { ar: "مرفق إضافي", en: "Additional Proof" },
+};
+
+export const SEQUENTIAL_STAGE_ORDER: ExternalProcedureStage[] = [
+  "GOV_AUTH_PENDING",
+  "MEDICAL_CHECK",
+  "VISA_ISSUED",
+  "TICKET_BOOKED",
+  "TRAVELLED",
+  "ARRIVED_PENDING_HANDOVER",
+];
+
+/**
+ * Deterministic smart classifier for External Procedure attachments
+ * (matches Protected Vault classifier speed & reliability).
+ */
+export function classifyProcedureAttachment(
+  fileName: string,
+  mimeType = "",
+  fallbackCategory = "OTHER"
+): { category: string; matched: boolean; confidence: "HIGH" | "LOW" } {
+  const name = (fileName || "").toLowerCase();
+  const mime = (mimeType || "").toLowerCase();
+  void mime;
+
+  if (/(unfit|failed|مرفوض|غير\s*لائق|راسب.*طبي)/i.test(name)) {
+    return { category: "MEDICAL_FAILED", matched: true, confidence: "HIGH" };
+  }
+  if (/(handover|delivery|receipt|محضر|تسليم|استلام)/i.test(name)) {
+    return { category: "HANDOVER_MINUTES", matched: true, confidence: "HIGH" };
+  }
+  if (/(musaned|مساند|wakala|delegation|تفويض|وكالة|وكاله|tawfeed|توثيق|contract|عقد)/i.test(name)) {
+    if (/(report|تقرير|pdf|ready|جاهز)/i.test(name)) {
+      return { category: "MUSANED_REPORT", matched: true, confidence: "HIGH" };
+    }
+    return { category: "GOV_AUTH_PENDING", matched: true, confidence: "HIGH" };
+  }
+  if (/(medical|gamca|wafid|health|lab|fit|فحص|طبي|مختبر|تحليل|مستشفى|عيادة|لائق)/i.test(name)) {
+    return { category: "MEDICAL_CHECK", matched: true, confidence: "HIGH" };
+  }
+  if (/(visa|evisa|e-visa|تأشيرة|تاشيرة|فيزا|تاشيره)/i.test(name)) {
+    return { category: "VISA_ISSUED", matched: true, confidence: "HIGH" };
+  }
+  if (/(boarding|departure|exit|بوردنق|صعود|مغادرة|مغادره|خروج)/i.test(name)) {
+    return { category: "TRAVELLED", matched: true, confidence: "HIGH" };
+  }
+  if (/(ticket|itinerary|booking|flight|pnr|eticket|تذكرة|تذكره|حجز|طيران|رحلة|رحله)/i.test(name)) {
+    return { category: "TICKET_BOOKED", matched: true, confidence: "HIGH" };
+  }
+  if (/(arrival|airport|stamp|وصول|مطار|ختم)/i.test(name)) {
+    return { category: "ARRIVED_PENDING_HANDOVER", matched: true, confidence: "HIGH" };
+  }
+  return { category: fallbackCategory, matched: false, confidence: "LOW" };
+}
+
+export interface StageTaskGuide {
+  titleAr: string;
+  titleEn: string;
+  tasksAr: string[];
+  tasksEn: string[];
+  quickNotesAr: string[];
+  quickNotesEn: string[];
+  expectedDocCategory: string;
+}
+
+export const STAGE_TASK_GUIDES: Partial<Record<ExternalProcedureStage, StageTaskGuide>> = {
+  GOV_AUTH_PENDING: {
+    titleAr: "مهام مرحلة مساند / التفويض",
+    titleEn: "Musaned & Authorization Tasks",
+    tasksAr: [
+      "توثيق رقم عقد مساند أو رفع تقرير مساند جاهز (بدون اشتراط رقم الهوية).",
+      "التأكد من اعتماد التفويض الإلكتروني ومطابقة اسم المرشح والجواز.",
+    ],
+    tasksEn: [
+      "Record Musaned contract number or upload a ready Musaned report (ID optional).",
+      "Verify electronic authorization and candidate passport details.",
+    ],
+    quickNotesAr: [
+      "تم توثيق عقد مساند واعتماد التفويض",
+      "تم استلام ورفع تقرير مساند الجاهز",
+      "بانتظار اعتماد التفويض من منصة مساند",
+    ],
+    quickNotesEn: [
+      "Musaned contract verified and authorized",
+      "Ready Musaned report received and uploaded",
+      "Awaiting authorization approval on Musaned",
+    ],
+    expectedDocCategory: "MUSANED_REPORT",
+  },
+  MEDICAL_CHECK: {
+    titleAr: "مهام مرحلة الفحص الطبي",
+    titleEn: "Medical Examination Tasks",
+    tasksAr: [
+      "إحالة المرشح للمركز الطبي المعتمد (Wafid / Gamca).",
+      "مطابقة نتيجة الفحص مع رقم جواز السفر وإرفاق تقرير اللياقة الطبية.",
+    ],
+    tasksEn: [
+      "Refer candidate to an accredited medical center (Wafid / Gamca).",
+      "Match result against passport details and attach the medical report.",
+    ],
+    quickNotesAr: [
+      "تم إحالة المرشح للمركز الطبي المعتمد",
+      "صدرت نتيجة الفحص الطبي — لائق طبياً",
+      "بانتظار ظهور نتيجة الفحص الطبي",
+    ],
+    quickNotesEn: [
+      "Candidate referred to accredited medical center",
+      "Medical check passed — FIT",
+      "Awaiting medical test results",
+    ],
+    expectedDocCategory: "MEDICAL_CHECK",
+  },
+  MEDICAL_FAILED: {
+    titleAr: "مهام حالة عدم اللياقة الطبية",
+    titleEn: "Medical Unfit Handling Tasks",
+    tasksAr: [
+      "إرفاق تقرير عدم اللياقة الطبية الرسمي.",
+      "تسجيل أي رسوم فحص مدفوعة (إن وجدت) وتنبيه العميل لترشيح بديل.",
+    ],
+    tasksEn: [
+      "Attach the official medical unfit report.",
+      "Record any sunk medical fee (if applicable) and prepare a replacement.",
+    ],
+    quickNotesAr: [
+      "غير لائق طبياً وفق التقرير المرفق — جاري ترشيح بديل للعميل",
+    ],
+    quickNotesEn: [
+      "Medically unfit per attached report — replacement in progress",
+    ],
+    expectedDocCategory: "MEDICAL_FAILED",
+  },
+  VISA_ISSUED: {
+    titleAr: "مهام مرحلة إصدار التأشيرة",
+    titleEn: "Visa Issuance Tasks",
+    tasksAr: [
+      "إدخال رقم التأشيرة الصادرة والتأكد من مطابقة المهنة والجنسية.",
+      "إرفاق صورة التأشيرة للتحقق والاعتماد قبل حجز التذكرة.",
+    ],
+    tasksEn: [
+      "Enter the issued visa number and verify profession and nationality.",
+      "Attach a copy of the visa before proceeding to ticket booking.",
+    ],
+    quickNotesAr: [
+      "تم إصدار التأشيرة ومطابقة البيانات بنجاح",
+      "تم رفع نسخة التأشيرة والتجهيز لحجز التذكرة",
+    ],
+    quickNotesEn: [
+      "Visa issued and details verified",
+      "Visa copy uploaded and ready for ticket booking",
+    ],
+    expectedDocCategory: "VISA_ISSUED",
+  },
+  TICKET_BOOKED: {
+    titleAr: "مهام مرحلة حجز تذكرة السفر",
+    titleEn: "Flight Ticket Booking Tasks",
+    tasksAr: [
+      "إدخال رقم الرحلة وتاريخ ووقت الوصول المتوقع بدقة.",
+      "إرفاق تذكرة الطيران وإبلاغ العميل والمرشح بموعد السفر.",
+    ],
+    tasksEn: [
+      "Enter flight number and exact expected arrival date/time.",
+      "Attach the flight ticket and notify client & candidate.",
+    ],
+    quickNotesAr: [
+      "تم حجز وتأكيد تذكرة السفر وإبلاغ جميع الأطراف",
+      "تم رفع نسخة التذكرة — بانتظار موعد المغادرة",
+    ],
+    quickNotesEn: [
+      "Flight ticket booked and confirmed with all parties",
+      "Ticket uploaded — awaiting departure",
+    ],
+    expectedDocCategory: "TICKET_BOOKED",
+  },
+  TRAVELLED: {
+    titleAr: "مهام مرحلة المغادرة والسفر",
+    titleEn: "Departure & Travel Tasks",
+    tasksAr: [
+      "تأكيد صعود المرشح للطائرة وإرفاق بطاقة الصعود (Boarding Pass).",
+      "تحديث موعد الوصول إن طرأ تغيير وإشعار العميل للاستعداد للاستقبال.",
+    ],
+    tasksEn: [
+      "Confirm boarding and attach the boarding pass / departure proof.",
+      "Update arrival time if changed and notify the client.",
+    ],
+    quickNotesAr: [
+      "تمت المغادرة بنجاح وتأكيد صعود المرشح للطائرة",
+      "المرشح في طريقه إلى المملكة وفق موعد الرحلة المحدد",
+    ],
+    quickNotesEn: [
+      "Departure confirmed and candidate boarded the flight",
+      "Candidate en route per scheduled flight",
+    ],
+    expectedDocCategory: "TRAVELLED",
+  },
+  ARRIVED_PENDING_HANDOVER: {
+    titleAr: "مهام مرحلة الوصول والتسليم",
+    titleEn: "Arrival & Handover Preparation Tasks",
+    tasksAr: [
+      "توثيق الوصول الفعلي للمطار وتأكيد إثبات الوصول.",
+      "التحقق من الجواز والمستندات تمهيداً لفتح بوابة التسليم الرسمي.",
+    ],
+    tasksEn: [
+      "Record actual airport arrival and verify arrival proof.",
+      "Check passport and documents ahead of the Official Handover Gate.",
+    ],
+    quickNotesAr: [
+      "وصل المرشح للمطار بسلام وتم التحقق من إثبات الوصول",
+      "جاهز لتنفيذ محضر التسليم الرسمي للعميل",
+    ],
+    quickNotesEn: [
+      "Candidate arrived safely and arrival proof verified",
+      "Ready to complete official handover minutes",
+    ],
+    expectedDocCategory: "ARRIVED_PENDING_HANDOVER",
+  },
 };
 
 export function getPipelineProgress(stage: ExternalProcedureStage): {

@@ -30,6 +30,7 @@ import { exportStyledExcel } from "../shared/excelEngine.ts";
 import { CANDIDATE_EXCEL_COLUMNS } from "../shared/excelSchemas.ts";
 import { ExcelImportModal } from "../components/shared/ExcelImportModal.tsx";
 import { CandidateExtraFieldsSection } from "../components/candidates/CandidateExtraFieldsSection.tsx";
+import { BeautyServiceTypeField, useProfessionsCatalog } from "../components/candidates/BeautyServiceTypeField.tsx";
 import {
   EMPTY_CANDIDATE_EXTRA_FIELDS,
   buildCandidateExtraPayload,
@@ -96,7 +97,7 @@ import {
 } from "../lib/candidatesSmartFilter.ts";
 import { CompactCandidateCard } from "../components/candidates/CompactCandidateCard.tsx";
 import { SmartCombobox } from "../components/ui/SmartCombobox.tsx";
-import { STANDARD_PROFESSIONS, STANDARD_RELIGIONS, WORLD_NATIONALITIES } from "../shared/referenceCatalog.ts";
+import { STANDARD_RELIGIONS, WORLD_NATIONALITIES } from "../shared/referenceCatalog.ts";
 import { InternalInterviewActions } from "../components/candidates/InternalInterviewActions.tsx";
 import { BatchCvUploadModal } from "../components/candidates/BatchCvUploadModal.tsx";
 import { CandidateMarkdownModal } from "../components/candidates/CandidateMarkdownModal.tsx";
@@ -258,11 +259,14 @@ export function CandidatesView({
   const [addCvLanguage, setAddCvLanguage] = useState<ParsedCvResult["language"]>("unknown");
   const [addParsing, setAddParsing] = useState(false);
   const [addSaving, setAddSaving] = useState(false);
+  const professionsCatalog = useProfessionsCatalog();
   const [addExtra, setAddExtra] = useState<CandidateExtraFieldsState>({ ...EMPTY_CANDIDATE_EXTRA_FIELDS });
+  const [addPortfolioFiles, setAddPortfolioFiles] = useState<File[]>([]);
 
   const resetAddCandidateModal = () => {
     setForm({ ...EMPTY_CANDIDATE_FORM });
     setAddExtra({ ...EMPTY_CANDIDATE_EXTRA_FIELDS });
+    setAddPortfolioFiles([]);
     setAddCvFile(null);
     setAddCvBase64(null);
     setAddCvDuplicate(null);
@@ -301,8 +305,8 @@ export function CandidatesView({
     decision: "AVAILABLE_FOR_MATCHING" as "AVAILABLE_FOR_MATCHING" | "REJECTED_INTERNALLY",
   });
 
-  const [docType, setDocType] = useState<"CV" | "PASSPORT" | "MEDICAL" | "OTHER">("CV");
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [docType, setDocType] = useState<CandidateDocumentType>("CV");
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [uploadingDoc, setUploadingDoc] = useState(false);
 
   const [intakeTokens, setIntakeTokens] = useState<CandidateIntakeToken[]>([]);
@@ -1043,7 +1047,7 @@ export function CandidatesView({
       if (addCvFile) {
         driveInfo = await maybeArchiveFileToDrive(addCvFile, { candidateName: form.fullName });
       }
-      await apiRequest("/candidates", {
+      const createRes = await apiRequest<{ candidate?: { id: string } }>("/candidates", {
         method: "POST",
         skipOfflineQueue: true,
         body: {
@@ -1068,6 +1072,27 @@ export function CandidatesView({
               : null,
         },
       });
+      const createdId = createRes?.candidate?.id;
+      if (createdId && addPortfolioFiles.length > 0) {
+        for (const pFile of addPortfolioFiles.slice(0, 12)) {
+          try {
+            const pB64 = await fileToBase64(pFile);
+            await apiRequest("/documents/upload", {
+              method: "POST",
+              body: {
+                entityType: "CANDIDATE",
+                entityId: createdId,
+                docType: "PORTFOLIO",
+                fileName: pFile.name,
+                mimeType: pFile.type || "application/octet-stream",
+                contentBase64: pB64,
+              },
+            });
+          } catch {
+            // Continue uploading remaining portfolio media files
+          }
+        }
+      }
       setShowAdd(false);
       resetAddCandidateModal();
       onToast(
@@ -1127,11 +1152,20 @@ export function CandidatesView({
         profession: editForm.profession,
         dateOfBirth: editForm.dateOfBirth,
         religion: editForm.religion,
-        experienceYears: editForm.experienceYears.trim() ? Number(editForm.experienceYears) : 0,
+        experienceYears:
+          editForm.experienceYears.trim() && Number.isFinite(Number(editForm.experienceYears))
+            ? Number(editForm.experienceYears)
+            : 0,
         gccExperience: editForm.gccExperience,
         skills: mergeSkillsWithChips(editForm.skills, editExtra.selectedSkills),
-        heightCm: editForm.heightCm ? Number(editForm.heightCm) : null,
-        weightKg: editForm.weightKg ? Number(editForm.weightKg) : null,
+        heightCm:
+          editForm.heightCm.trim() && Number.isFinite(Number(editForm.heightCm))
+            ? Number(editForm.heightCm)
+            : null,
+        weightKg:
+          editForm.weightKg.trim() && Number.isFinite(Number(editForm.weightKg))
+            ? Number(editForm.weightKg)
+            : null,
         hasVideo: editForm.hasVideo,
         cvMarkdown: editForm.cvMarkdown,
         ...buildCandidateExtraPayload(editExtra),
@@ -1286,38 +1320,44 @@ export function CandidatesView({
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uploadTarget || !selectedFile) return;
+    if (!uploadTarget || selectedFiles.length === 0) return;
     setUploadingDoc(true);
     try {
-      const contentBase64 = await fileToBase64(selectedFile);
-      let driveInfo = null;
-      if (docType === "CV") {
-        driveInfo = await maybeArchiveFileToDrive(selectedFile, {
-          candidateName: uploadTarget.fullName,
-          candidateCode: uploadTarget.code,
+      let lastDriveInfo = null;
+      for (const file of selectedFiles.slice(0, 12)) {
+        const contentBase64 = await fileToBase64(file);
+        let driveInfo = null;
+        if (docType === "CV") {
+          driveInfo = await maybeArchiveFileToDrive(file, {
+            candidateName: uploadTarget.fullName,
+            candidateCode: uploadTarget.code,
+          });
+          lastDriveInfo = driveInfo;
+        }
+        await apiRequest("/documents/upload", {
+          method: "POST",
+          body: {
+            entityType: "CANDIDATE",
+            entityId: uploadTarget.id,
+            docType,
+            fileName: file.name,
+            mimeType: file.type || "application/octet-stream",
+            contentBase64,
+            driveFileId: driveInfo?.driveFileId || null,
+            driveWebViewLink: driveInfo?.driveWebViewLink || null,
+            driveAccountEmail: driveInfo?.driveAccountEmail || null,
+          },
         });
       }
-      await apiRequest("/documents/upload", {
-        method: "POST",
-        body: {
-          entityType: "CANDIDATE",
-          entityId: uploadTarget.id,
-          docType,
-          fileName: selectedFile.name,
-          mimeType: selectedFile.type || "application/octet-stream",
-          contentBase64,
-          driveFileId: driveInfo?.driveFileId || null,
-          driveWebViewLink: driveInfo?.driveWebViewLink || null,
-          driveAccountEmail: driveInfo?.driveAccountEmail || null,
-        },
-      });
       setUploadTarget(null);
-      setSelectedFile(null);
+      setSelectedFiles([]);
       onToast(
         "success",
-        driveInfo
+        lastDriveInfo
           ? t("تم رفع السيرة الذاتية وأرشفتها في Google Drive بنجاح", "CV uploaded & archived to Google Drive")
-          : t("تم رفع المستند في الخزنة المحمية بنجاح", "Document stored in protected vault")
+          : selectedFiles.length > 1
+            ? t(`تم رفع ${selectedFiles.length} ملفات في الخزنة المحمية بنجاح`, `${selectedFiles.length} files stored in protected vault`)
+            : t("تم رفع المستند في الخزنة المحمية بنجاح", "Document stored in protected vault")
       );
       await load();
     } catch (err) {
@@ -2061,7 +2101,7 @@ export function CandidatesView({
                   onUploadDoc={(c) => {
                     setUploadTarget(c);
                     setDocType("CV");
-                    setSelectedFile(null);
+                    setSelectedFiles([]);
                   }}
                   onDownloadDoc={(doc) => void handleDownloadDoc(doc)}
                   onDeleteDoc={(doc) => void handleDeleteDoc(doc)}
@@ -2111,13 +2151,18 @@ export function CandidatesView({
         onEdit={(c) => openEditModal(c)}
       />
 
-      {/* Client-Safe Share Modal (Omits Passport & External Source) */}
+      {/* Client-Safe Share Modal (Omits Passport, External Source & Internal Codes) */}
       <CandidateShareModal
         open={Boolean(shareTarget)}
         candidate={shareTarget}
         office={office}
         hideFinancialAmounts={rbac.hideFinancialAmounts}
         lang={lang}
+        portfolioCount={
+          shareTarget
+            ? safeDocuments.filter((d) => d.entityId === shareTarget.id && d.docType === "PORTFOLIO").length
+            : 0
+        }
         onClose={() => setShareTarget(null)}
       />
 
@@ -2129,6 +2174,11 @@ export function CandidatesView({
         office={office}
         rbac={rbac}
         lang={lang}
+        portfolioCount={
+          printTarget
+            ? safeDocuments.filter((d) => d.entityId === printTarget.id && d.docType === "PORTFOLIO").length
+            : 0
+        }
         onClose={() => setPrintTarget(null)}
       />
 
@@ -2234,11 +2284,21 @@ export function CandidatesView({
                     allowCustom
                     value={form.profession}
                     onChange={(v) => setForm({ ...form, profession: v })}
-                    options={STANDARD_PROFESSIONS}
+                    options={professionsCatalog}
                     placeholder={t("غير محدد / اختر المهنة...", "Not specified / Select profession...")}
                   />
                   {renderAddHint("profession", form.profession)}
                 </Field>
+
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <BeautyServiceTypeField
+                    profession={form.profession}
+                    secondaryProfession={addExtra.secondaryProfession}
+                    value={addExtra.serviceDeliveryType}
+                    onChange={(next) => setAddExtra((prev) => ({ ...prev, serviceDeliveryType: next }))}
+                    lang={lang}
+                  />
+                </div>
 
                 <Field label={t("تاريخ الميلاد", "Date of Birth")} htmlFor="add-candidate-dob">
                   <LatinDateInput
@@ -2387,7 +2447,59 @@ export function CandidatesView({
                     onChange={setAddExtra}
                     lang={lang}
                     defaultOpen
+                    profession={form.profession}
+                    hideBeautyServiceType
                   />
+                </div>
+
+                <div className="sm:col-span-2 lg:col-span-4 rounded-xl border border-teal-200 bg-teal-50/40 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-[#0F2933]">
+                      {t("الأعمال السابقة (صور / فيديو تعريفي — اختياري)", "Previous Work Portfolio (Photos / Video — Optional)")}
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#0d645d] text-white text-xs font-bold cursor-pointer transition">
+                      <span>{t("إرفاق صور أو فيديو", "Attach Photos / Video")}</span>
+                      <input
+                        type="file"
+                        multiple
+                        accept="image/*,video/*,.mp4,.mov,.webm,.jpg,.jpeg,.png,.webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          const picked = Array.from(e.target.files || []);
+                          e.target.value = "";
+                          if (picked.length > 0) {
+                            setAddPortfolioFiles((prev) => [...prev, ...picked].slice(0, 12));
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                  {addPortfolioFiles.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {addPortfolioFiles.map((f, idx) => (
+                        <span
+                          key={`${f.name}-${idx}`}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-teal-200 px-2 py-1 text-[11px] font-semibold text-[#0F2933]"
+                        >
+                          <span className="max-w-[180px] truncate">{f.name}</span>
+                          <button
+                            type="button"
+                            onClick={() => setAddPortfolioFiles((prev) => prev.filter((_, i) => i !== idx))}
+                            className="text-rose-600 hover:text-rose-800 cursor-pointer font-bold"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-500">
+                      {t(
+                        "تُحفظ الصور ومقاطع الفيديو تلقائياً في تبويب «الأعمال السابقة» ضمن مستندات الخزنة المحمية لتعرض للعميل عند الترشيح.",
+                        "Photos and videos are automatically stored under Portfolio in Protected Vault Documents."
+                      )}
+                    </p>
+                  )}
                 </div>
 
                 <div className="sm:col-span-2 lg:col-span-4">
@@ -2471,10 +2583,20 @@ export function CandidatesView({
               allowCustom
               value={editForm.profession}
               onChange={(v) => setEditForm({ ...editForm, profession: v })}
-              options={STANDARD_PROFESSIONS}
+              options={professionsCatalog}
               placeholder={t("ابحث أو اختر المهنة...", "Search profession...")}
             />
           </Field>
+
+          <div className="sm:col-span-2 lg:col-span-4">
+            <BeautyServiceTypeField
+              profession={editForm.profession}
+              secondaryProfession={editExtra.secondaryProfession}
+              value={editExtra.serviceDeliveryType}
+              onChange={(next) => setEditExtra((prev) => ({ ...prev, serviceDeliveryType: next }))}
+              lang={lang}
+            />
+          </div>
 
           <Field label={t("تاريخ الميلاد", "Date of Birth")} required>
             <LatinDateInput
@@ -2604,6 +2726,8 @@ export function CandidatesView({
               onChange={setEditExtra}
               lang={lang}
               defaultOpen
+              profession={editForm.profession}
+              hideBeautyServiceType
               hidePersonalAndContact={Boolean(rbac.hideSponsorDetails || editTarget?.sourceMasked)}
             />
           </div>
@@ -2701,22 +2825,48 @@ export function CandidatesView({
               className={INPUT_CLS}
               value={docType}
               disabled={!canManage}
-              onChange={(e) => setDocType(e.target.value as "CV" | "PASSPORT" | "MEDICAL" | "OTHER")}
+              onChange={(e) => {
+                setDocType(e.target.value as CandidateDocumentType);
+                setSelectedFiles([]);
+              }}
             >
               <option value="CV">{t("سيرة ذاتية", "CV / Resume")}</option>
               {canManage && <option value="PASSPORT">{t("صورة جواز سفر", "Passport Copy")}</option>}
+              {canManage && <option value="PHOTO">{t("صورة شخصية", "Personal Photo")}</option>}
+              {canManage && <option value="PORTFOLIO">{t("الأعمال السابقة (صور / فيديو)", "Portfolio (Photos / Video)")}</option>}
+              {canManage && <option value="VIDEO">{t("فيديو تعريفي", "Intro Video")}</option>}
+              {canManage && <option value="EXPERIENCE_CERT">{t("شهادة خبرة", "Experience Certificate")}</option>}
+              {canManage && <option value="DRIVING_LICENSE">{t("رخصة قيادة", "Driving License")}</option>}
+              {canManage && <option value="POLICE_CLEARANCE">{t("خلو السوابق", "Police Clearance")}</option>}
               {canManage && <option value="MEDICAL">{t("تقرير فحص طبي", "Medical Report")}</option>}
               {canManage && <option value="OTHER">{t("مستند آخر", "Other")}</option>}
             </select>
           </Field>
-          <Field label={t("اختر الملف (PDF / PNG / JPG / DOCX — بحد أقصى 5MB)", "Select File (max 5MB)")} required>
+          <Field
+            label={
+              docType === "PORTFOLIO"
+                ? t("اختر صوراً أو مقاطع فيديو للأعمال السابقة (يمكن تحديد عدة ملفات)", "Select portfolio photos or videos (multiple allowed)")
+                : t("اختر الملف (PDF / PNG / JPG / DOCX — بحد أقصى 5MB)", "Select File (max 5MB)")
+            }
+            required
+          >
             <input
               type="file"
               required
-              accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.doc,.docx"
+              multiple={docType === "PORTFOLIO"}
+              accept={
+                docType === "PORTFOLIO" || docType === "VIDEO"
+                  ? "image/*,video/*,.mp4,.mov,.webm,.jpg,.jpeg,.png,.webp"
+                  : ".pdf,.png,.jpg,.jpeg,.webp,.txt,.doc,.docx"
+              }
               className={INPUT_CLS}
-              onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+              onChange={(e) => setSelectedFiles(Array.from(e.target.files || []))}
             />
+            {selectedFiles.length > 1 && (
+              <div className="mt-1 text-[11px] font-semibold text-teal-800">
+                {t(`تم تحديد ${selectedFiles.length} ملفات للرفع`, `${selectedFiles.length} files selected`)}
+              </div>
+            )}
           </Field>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setUploadTarget(null)} className={BTN_SECONDARY}>

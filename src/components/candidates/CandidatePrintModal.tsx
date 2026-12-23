@@ -31,6 +31,7 @@ interface CandidatePrintModalProps {
   office: OfficeBrandingSummary | null;
   rbac: CandidatesRbacFlags;
   lang: "ar" | "en";
+  portfolioCount?: number;
   onClose: () => void;
 }
 
@@ -41,6 +42,7 @@ export function CandidatePrintModal({
   office,
   rbac,
   lang,
+  portfolioCount = 0,
   onClose,
 }: CandidatePrintModalProps) {
   const t = (ar: string, en: string) => (lang === "ar" ? ar : en);
@@ -90,6 +92,14 @@ export function CandidatePrintModal({
           passportNumber: revealedPassport || candidate.passportMasked,
           externalSource: candidate.cvSource,
           cvMarkdown: candidate.cvMarkdown,
+          secondaryProfession: candidate.secondaryProfession,
+          serviceDeliveryType: candidate.serviceDeliveryType,
+          arabicLevel: candidate.arabicLevel,
+          englishLevel: candidate.englishLevel,
+          educationLevel: candidate.educationLevel,
+          availabilityToTravel: candidate.availabilityToTravel,
+          hasDrivingLicense: candidate.hasDrivingLicense,
+          portfolioCount,
         },
         mode,
         hideSponsorDetails: maskSource,
@@ -98,11 +108,15 @@ export function CandidatePrintModal({
         lang,
       })
     );
-  }, [candidate, revealedPassport, office, rbac, mode, showStamp, lang]);
+  }, [candidate, revealedPassport, office, rbac, mode, showStamp, lang, portfolioCount]);
 
   if (!open || !candidate) return null;
 
-  const fileName = `${candidate.code}_${mode === "INTERNAL_FULL" ? "Internal" : "ClientSafe"}`;
+  const safeSlug = candidate.fullName.trim().replace(/\s+/g, "_").slice(0, 40) || "Candidate";
+  const fileName =
+    mode === "INTERNAL_FULL"
+      ? `${candidate.code}_Internal`
+      : `${safeSlug}_Profile`;
 
   const handleSavePdf = async (fallbackFromPrint = false) => {
     if (exportingPdf) return;
@@ -147,7 +161,8 @@ export function CandidatePrintModal({
         <div className="no-print px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50">
           <div className="space-y-1">
             <h3 className="text-sm font-extrabold text-[#17243A]">
-              {t("طباعة ملف المرشح", "Print Candidate Profile")} — {candidate.fullName} ({candidate.code})
+              {t("طباعة ملف المرشح", "Print Candidate Profile")} — {candidate.fullName}
+              {mode === "INTERNAL_FULL" ? ` (${candidate.code})` : ""}
             </h3>
             <div className="flex flex-wrap items-center gap-2">
               <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-bold">

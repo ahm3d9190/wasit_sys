@@ -605,61 +605,20 @@ export function registerProcedureRoutes(router: express.Router): void {
         const cust = store.customers.find((c) => c.id === proc.customerId);
         const reqObj = store.requests.find((r) => r.id === proc.requestId);
 
-        // Strict Sequential Stage Gating across the 6 ordered stages
+        // Strict Sequential Stage Gating across the 6 ordered stages (no skipping allowed)
         const targetSeqIdx = SEQUENTIAL_STAGE_ORDER.indexOf(parsed.data.stage);
-        const currentSeqIdx = SEQUENTIAL_STAGE_ORDER.indexOf(oldStage);
+        const currentSeqIdx =
+          oldStage === "INITIATED"
+            ? -1
+            : oldStage === "MEDICAL_FAILED"
+              ? 1
+              : SEQUENTIAL_STAGE_ORDER.indexOf(oldStage);
         if (targetSeqIdx > 0 && targetSeqIdx > currentSeqIdx + 1) {
-          const skippedMap = proc.skippedStages || {};
-          const missingPriorStages: ExternalProcedureStage[] = [];
-          for (let i = Math.max(0, currentSeqIdx + 1); i < targetSeqIdx; i++) {
-            const st = SEQUENTIAL_STAGE_ORDER[i];
-            if (skippedMap[st]?.status !== "skipped_with_note") {
-              missingPriorStages.push(st);
-            }
-          }
-          if (missingPriorStages.length > 0) {
-            const skipReason = (parsed.data.skipReason || "").trim();
-            if (!parsed.data.skipPreviousStages || skipReason.length < 3) {
-              throw new ValidationError(
-                "لا يمكن تجاوز المرحلة السابقة قبل إكمالها أو تخطيها مع توثيق سبب التخطي"
-              );
-            }
-            if (!proc.skippedStages) proc.skippedStages = {};
-            for (const st of missingPriorStages) {
-              proc.skippedStages[st] = {
-                status: "skipped_with_note",
-                skipReason,
-                skippedByUserId: req.auth!.userId,
-                skippedByName: req.auth!.user.fullName,
-                skippedAt: now,
-              };
-              const stAr = PROCEDURE_STAGE_AR[st] || st;
-              if (cand) {
-                recordEntityActivity({
-                  entityType: "candidate",
-                  entityId: cand.id,
-                  actionType: "STAGE_SKIPPED",
-                  importance: "important",
-                  summaryAr: `تم تخطي مرحلة «${stAr}» في الإجراء ${proc.code}`,
-                  notes: skipReason,
-                  actorId: req.auth!.userId,
-                  actorName: req.auth!.user.fullName,
-                });
-              }
-              if (cust) {
-                recordEntityActivity({
-                  entityType: "client",
-                  entityId: cust.id,
-                  actionType: "STAGE_SKIPPED",
-                  importance: "important",
-                  summaryAr: `تم تخطي مرحلة «${stAr}» للمرشح ${cand?.fullName || proc.code}`,
-                  notes: skipReason,
-                  actorId: req.auth!.userId,
-                  actorName: req.auth!.user.fullName,
-                });
-              }
-            }
-          }
+          const nextRequiredStage = SEQUENTIAL_STAGE_ORDER[Math.max(0, currentSeqIdx + 1)];
+          const requiredAr = PROCEDURE_STAGE_AR[nextRequiredStage] || nextRequiredStage;
+          throw new ValidationError(
+            `يجب تنفيذ المراحل بالتسلسل — لا يمكن الانتقال لهذه المرحلة قبل إتمام مرحلة «${requiredAr}» أولاً`
+          );
         }
 
         proc.stage = parsed.data.stage;
@@ -718,6 +677,7 @@ export function registerProcedureRoutes(router: express.Router): void {
 
         let uploadedProofDocId: string | null = null;
         if (parsed.data.proofFileBase64 && parsed.data.proofFileName) {
+          const effectiveCategory = parsed.data.proofLabel || parsed.data.stage;
           const docId = crypto.randomUUID();
           const safeMime = resolveSafeMimeType(parsed.data.proofFileName) || "application/octet-stream";
           const sizeBytes = Buffer.from(parsed.data.proofFileBase64, "base64").length;
@@ -725,8 +685,13 @@ export function registerProcedureRoutes(router: express.Router): void {
             id: docId,
             entityType: "PROCEDURE_HANDOVER",
             entityId: proc.id,
-            docType: parsed.data.stage === "MEDICAL_CHECK" || parsed.data.stage === "MEDICAL_FAILED" ? "MEDICAL" : "OTHER",
-            category: parsed.data.proofLabel || parsed.data.stage,
+            docType:
+              effectiveCategory === "MEDICAL_CHECK" ||
+              effectiveCategory === "MEDICAL_FAILED" ||
+              effectiveCategory === "MEDICAL"
+                ? "MEDICAL"
+                : "OTHER",
+            category: effectiveCategory,
             fileName: parsed.data.proofFileName,
             mimeType: safeMime,
             sizeBytes,

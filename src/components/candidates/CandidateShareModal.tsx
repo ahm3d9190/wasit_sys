@@ -14,6 +14,7 @@ interface CandidateShareModalProps {
   office: OfficeBrandingSummary | null;
   hideFinancialAmounts: boolean;
   lang: "ar" | "en";
+  portfolioCount?: number;
   onClose: () => void;
 }
 
@@ -23,6 +24,7 @@ export function CandidateShareModal({
   office,
   hideFinancialAmounts,
   lang,
+  portfolioCount = 0,
   onClose,
 }: CandidateShareModalProps) {
   const t = (ar: string, en: string) => (lang === "ar" ? ar : en);
@@ -35,6 +37,7 @@ export function CandidateShareModal({
     officeName: lang === "ar" ? office?.nameAr : office?.nameEn,
     lang,
     hideFinancialAmounts,
+    portfolioCount,
   });
   const waHref = buildSafeWhatsAppShareLink(shareText);
 
@@ -53,7 +56,7 @@ export function CandidateShareModal({
       open={open}
       onClose={onClose}
       title={t("بطاقة عرض آمنة للعميل", "Client-Safe Candidate Share Card")}
-      subtitle={`${candidate.fullName} · ${candidate.code}`}
+      subtitle={candidate.fullName}
       maxWidth="max-w-xl"
     >
       <div className="space-y-4">
@@ -61,8 +64,8 @@ export function CandidateShareModal({
           <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
           <span>
             {t(
-              "تم حجب رقم جواز السفر ومصدر السيرة الذاتية الخارجي تلقائياً لحماية خصوصية المكتب والمرشح قبل المشاركة مع العميل.",
-              "Passport number and external CV source are automatically omitted so you can safely share this card with clients."
+              "تم حجب رقم جواز السفر وبيانات التواصل والمصدر والرموز الداخلية تلقائياً لحماية خصوصية المرشح والمكتب قبل المشاركة مع العميل.",
+              "Passport number, contact details, external source, and internal codes are automatically omitted for safe client sharing."
             )}
           </span>
         </div>
