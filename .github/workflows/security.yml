@@ -1,0 +1,60 @@
+name: Security & Build Verification
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Lint, build, dependency audit & security suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SESSION_SECRET: ci-only-session-secret-0123456789abcdef
+      STORAGE_DIR: ${{ runner.temp }}/wasit-ci-storage
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npm run lint
+
+      - name: Production build
+        run: npm run build
+
+      - name: Dependency audit (high and above)
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Prepare isolated storage
+        run: mkdir -p "$STORAGE_DIR"
+
+      - name: Pre-deployment security suite
+        run: npx tsx scripts/verify-pre-deployment-security.ts
+
+      - name: Developer & auth security suite
+        run: npx tsx scripts/verify-dev-and-auth.ts
+
+      - name: Phase 10 production suite
+        run: npx tsx scripts/verify-phase10-production.ts
+
+      - name: Master security governance suite
+        run: npx tsx scripts/verify-master-security-governance.ts
+
+      - name: Phase 6 security suite
+        run: npx tsx scripts/verify-phase6-security.ts
+
+      - name: Phase 9 security suite
+        run: npx tsx scripts/verify-phase9-security.ts
