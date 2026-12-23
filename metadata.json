@@ -1,0 +1,10 @@
+{
+  "name": "Remix wasit",
+  "description": "نظام إدارة عمليات مكتب استقدام العمالة المتكامل — مكتب واسط التعاون للاستقدام",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

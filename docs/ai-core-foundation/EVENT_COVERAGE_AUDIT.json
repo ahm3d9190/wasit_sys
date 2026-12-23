@@ -1,0 +1,109 @@
+{
+  "auditDate": "2026-12-02",
+  "phase": "Phase 2: Offline-First Event Engine & Universal System Monitoring",
+  "walPath": "storage/event_journal.jsonl",
+  "stateStorePath": "storage/esnad2_state.json",
+  "domains": [
+    {
+      "domain": "employees",
+      "labelAr": "الموظفون والمهام التنظيمية",
+      "importantMutations": ["POST /employees", "PATCH /employees/:id", "POST /employees/:id/roles", "POST /employees/:id/status", "POST /bot/tasks", "PATCH /bot/tasks/:id/complete"],
+      "emitterSource": "server/middleware/autoActivityLogger.ts -> emitDomainEvent()",
+      "eventTypes": ["EMPLOYEE_UPDATED", "TASK_CREATED", "TASK_COMPLETED", "MUTATION_RECORDED"],
+      "survivesRestart": true,
+      "syncsAfterReconnect": true,
+      "testedIn": "scripts/verify-phase2-events.ts"
+    },
+    {
+      "domain": "candidates",
+      "labelAr": "المرشحون والاستقدام",
+      "importantMutations": ["POST /candidates", "PATCH /candidates/:id", "POST /candidates/:id/stage", "POST /candidates/bulk-import"],
+      "emitterSource": "server/middleware/autoActivityLogger.ts -> emitDomainEvent()",
+      "eventTypes": ["CANDIDATE_CREATED", "CANDIDATE_UPDATED", "CANDIDATE_STAGE_CHANGED"],
+      "survivesRestart": true,
+      "syncsAfterReconnect": true,
+      "testedIn": "scripts/verify-phase2-events.ts"
+    },
+    {
+      "domain": "customers",
+      "labelAr": "العملاء وعلاقات العملاء",
+      "importantMutations": ["POST /customers", "PATCH /customers/:id", "POST /customers/:id/interactions"],
+      "emitterSource": "server/middleware/autoActivityLogger.ts -> emitDomainEvent()",
+      "eventTypes": ["CUSTOMER_CREATED", "CUSTOMER_UPDATED", "CUSTOMER_INTERACTION_ADDED"],
+      "survivesRestart": true,
+      "syncsAfterReconnect": true,
+      "testedIn": "scripts/verify-phase2-events.ts"
+    },
+    {
+      "domain": "requests",
+      "labelAr": "الطلبات والطلبات غير المكتملة",
+      "importantMutations": ["POST /requests", "PATCH /requests/:id", "POST /offers", "POST /reservations"],
+      "emitterSource": "server/middleware/autoActivityLogger.ts -> emitDomainEvent()",
+      "eventTypes": ["REQUEST_CREATED", "REQUEST_UPDATED", "OFFER_UPDATED"],
+      "survivesRestart": true,
+      "syncsAfterReconnect": true,
+      "testedIn": "scripts/verify-phase2-events.ts"
+    },
+    {
+      "domain": "finance",
+      "labelAr": "المالية والفواتير والديون",
+      "importantMutations": ["POST /finance/quotes", "POST /finance/invoices", "POST /finance/expenses", "POST /finance/reversals"],
+      "emitterSource": "server/middleware/autoActivityLogger.ts -> emitDomainEvent()",
+      "eventTypes": ["FINANCE_INVOICE_CREATED", "FINANCE_INVOICE_UPDATED", "FINANCE_EXPENSE_RECORDED"],
+      "survivesRestart": true,
+      "syncsAfterReconnect": true,
+      "testedIn": "scripts/verify-phase2-events.ts"
+    },
+    {
+      "domain": "payments",
+      "labelAr": "الدفعات ووعود السداد",
+      "importantMutations": ["POST /finance/payments", "POST /whatsapp/ops/payment-promises", "PATCH /whatsapp/ops/payment-promises/:id"],
+      "emitterSource": "server/middleware/autoActivityLogger.ts -> emitDomainEvent()",
+      "eventTypes": ["PAYMENT_RECORDED", "PROMISE_TO_PAY_CREATED", "PROMISE_TO_PAY_UPDATED"],
+      "survivesRestart": true,
+      "syncsAfterReconnect": true,
+      "testedIn": "scripts/verify-phase2-events.ts"
+    },
+    {
+      "domain": "whatsapp",
+      "labelAr": "رسائل وحالات تسليم واتساب",
+      "importantMutations": ["sendWhatsAppMessage", "applyWhatsAppDeliveryReceipt", "inbound messages.upsert", "POST /whatsapp/send"],
+      "emitterSource": "server/whatsapp/whatsappManager.ts + server/middleware/autoActivityLogger.ts",
+      "eventTypes": ["WHATSAPP_MESSAGE_SENT", "WHATSAPP_DELIVERY_UPDATED", "WHATSAPP_INBOUND_RECEIVED"],
+      "survivesRestart": true,
+      "syncsAfterReconnect": true,
+      "testedIn": "scripts/verify-phase2-events.ts"
+    },
+    {
+      "domain": "documents",
+      "labelAr": "المستندات وتواريخ الانتهاء",
+      "importantMutations": ["POST /documents", "DELETE /documents/:id", "POST /procedures/:id/attachments"],
+      "emitterSource": "server/middleware/autoActivityLogger.ts -> emitDomainEvent()",
+      "eventTypes": ["DOCUMENT_UPLOADED", "DOCUMENT_EXPIRING", "PROCEDURE_ATTACHMENT_ADDED"],
+      "survivesRestart": true,
+      "syncsAfterReconnect": true,
+      "testedIn": "scripts/verify-phase2-events.ts"
+    },
+    {
+      "domain": "approvals",
+      "labelAr": "الاعتمادات والتعديلات الإدارية",
+      "importantMutations": ["POST /ai/proposals/:id/approve", "POST /bot/workflows/:id/approve", "PATCH /office", "POST /office/system-freeze"],
+      "emitterSource": "server/middleware/autoActivityLogger.ts -> emitDomainEvent()",
+      "eventTypes": ["APPROVAL_GRANTED", "OFFICE_SETTINGS_UPDATED", "SYSTEM_FREEZE_CHANGED"],
+      "survivesRestart": true,
+      "syncsAfterReconnect": true,
+      "testedIn": "scripts/verify-phase2-events.ts"
+    },
+    {
+      "domain": "system_health",
+      "labelAr": "صحة النظام وأعطال التكامل",
+      "importantMutations": ["processEventOutbox", "wasitLivingSupervisor ticks", "POST /bot/events/reconcile"],
+      "emitterSource": "server/services/wasitEventEngine.ts + server/services/wasitLivingSupervisor.ts",
+      "eventTypes": ["INTEGRATION_ERROR", "BACKGROUND_CHECK", "RECONCILIATION_COMPLETED"],
+      "survivesRestart": true,
+      "syncsAfterReconnect": true,
+      "testedIn": "scripts/verify-phase2-events.ts"
+    }
+  ]
+}
+
