@@ -1,0 +1,955 @@
+import express, { type Request, type Response, type NextFunction } from "express";
+import os from "os";
+import { z } from "zod";
+import { computeExpiryForPlan, evaluateLicenseStatus } from "../src/core/licensing/licenseEngine.ts";
+import { BruteForceLimiter, sanitizeJsonBodyMiddleware } from "./core/security/serverHardening.ts";
+import {
+  buildPublicRuntimePolicy,
+  createDevConsoleRouter,
+  parseBackendErrorStack,
+  recordTelemetryError,
+} from "./devConsole.ts";
+import { AppError, ValidationError } from "./security.ts";
+import { appendAuditLog, getStore, saveStore } from "./store.ts";
+import { createAiRouter } from "./ai/aiRoutes.ts";
+import type { TelemetryErrorSource } from "../src/shared/types.ts";
+import { assertPerm, getClientIp, requireAuth } from "./middleware/auth.ts";
+import { createNotification } from "./helpers/domainHelpers.ts";
+import { registerAuthRoutes } from "./routes/auth.routes.ts";
+import { registerDashboardRoutes } from "./routes/dashboard.routes.ts";
+import { registerOfficeRoutes } from "./routes/office.routes.ts";
+import { registerCandidateRoutes } from "./routes/candidates.routes.ts";
+import { registerCustomerRoutes } from "./routes/customers.routes.ts";
+import { registerRequestRoutes } from "./routes/requests.routes.ts";
+import { registerInterviewRoutes } from "./routes/interviews.routes.ts";
+import { registerProcedureRoutes } from "./routes/procedures.routes.ts";
+import { registerFinanceRoutes } from "./routes/finance.routes.ts";
+import { registerDocumentRoutes } from "./routes/documents.routes.ts";
+import { registerReportRoutes } from "./routes/reports.routes.ts";
+import { registerNotificationRoutes } from "./routes/notifications.routes.ts";
+import { registerSupportRoutes } from "./routes/support.routes.ts";
+import { registerWhatsAppRoutes } from "./routes/whatsapp.routes.ts";
+import { registerWhatsAppOpsRoutes } from "./routes/whatsappOps.routes.ts";
+import { registerEntityLogRoutes } from "./routes/entityLogs.routes.ts";
+import { registerExcelRoutes } from "./routes/excel.routes.ts";
+import { initWhatsAppAccounts } from "./whatsapp/whatsappManager.ts";
+import { getPublicBotEngineConfig } from "./services/wasitMultiModelOrchestrator.ts";
+import {
+  listTaughtSynonyms,
+  queryEpisodicMemory,
+  reviewTaughtSynonym,
+} from "./services/wasitBotMemory.ts";
+import {
+  completeBotEmployeeTask,
+  createBotEmployeeTask,
+  finalizeAndEnqueueConversation,
+  getBotFloatingPresence,
+  listAuditableEmployeeThreads,
+  listBotEmployeeTasks,
+  queryBotInternalLog,
+  readAuditedThreadMessages,
+  searchInstitutionalKnowledge,
+  syncInstitutionalKnowledgeBase,
+  updateBotSkillState,
+} from "./services/wasitBotV3Engine.ts";
+import { registerPublicRoutes } from "./routes/public.routes.ts";
+import {
+  computeEmployeeAccountabilityMetrics,
+  runWatchdogSweep,
+  scanWatchdogFindings,
+  startWatchdogScheduler,
+} from "./services/watchdogService.ts";
+import { queryBotForensicAudit } from "./services/wasitBotAudit.ts";
+import {
+  listBotMemoryNotes,
+  listRegisteredBotActions,
+  saveBotMemoryNote,
+} from "./services/wasitBotEngine.ts";
+import { generateDailyExecutiveDigest } from "./services/executiveReportingService.ts";
+import {
+  getSupervisorHealthSnapshot,
+  setSupervisorMaintenanceMode,
+} from "./services/wasitLivingSupervisor.ts";
+import {
+  deleteLearnedPattern,
+  listLearnedPatterns,
+  reviewLearnedPattern,
+  runSelfLearningCycle,
+} from "./services/wasitSelfLearningEngine.ts";
+import { generatePredictiveAlerts } from "./services/wasitPredictiveIntelligence.ts";
+import {
+  cancelWorkflowExecution,
+  listWorkflowExecutions,
+  retryWorkflowExecution,
+} from "./services/wasitBotWorkflow.ts";
+import { planOperationalCommand } from "./services/wasitLocalBrain.ts";
+import { resolveContextualReference } from "./services/wasitContextMemory.ts";
+import { registerIntegrationRoutes } from "./routes/integrations.routes.ts";
+import { addSseClient, broadcastDataChange, heartbeatAllClients, type DataChangeEvent } from "./sse.ts";
+import { autoLogSuccessfulMutation } from "./middleware/autoActivityLogger.ts";
+
+export function createApiRouter(): express.Router {
+  const router = express.Router();
+
+  // Security headers on all API responses (iframe-compatible)
+  router.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(self), geolocation=()");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+    next();
+  });
+
+  // Sanitize incoming JSON payload strings against XSS vectors
+  router.use(sanitizeJsonBodyMiddleware);
+
+  // Isolated Developer & SaaS Control Portal API (/api/dev/*) — always accessible even if agency is locked
+  router.use("/dev", createDevConsoleRouter());
+
+  // Public runtime policy (license lock status, devToolsLockEnabled, active vendor broadcasts, feature flags)
+  router.get("/system/runtime-policy", (_req, res) => {
+    res.json(buildPublicRuntimePolicy());
+  });
+
+  // Detect LAN IPv4 / configured public URL so mobile QR codes work on local Wi-Fi
+  router.get("/system/network-origin", (req, res) => {
+    const configuredUrl = (
+      process.env.NEXT_PUBLIC_APP_URL ||
+      process.env.APP_URL ||
+      ""
+    )
+      .trim()
+      .replace(/\/+$/, "");
+    if (configuredUrl) {
+      res.json({ origin: configuredUrl, lanIp: null, source: "env" });
+      return;
+    }
+
+    const hostHeader = req.headers.host || "";
+    const portMatch = hostHeader.match(/:(\d+)$/);
+    const port = portMatch ? portMatch[1] : String(process.env.PORT || 3000);
+    const ifaces = os.networkInterfaces();
+    let lanIp: string | null = null;
+    for (const entries of Object.values(ifaces)) {
+      if (!entries) continue;
+      for (const info of entries) {
+        if (info.family === "IPv4" && !info.internal) {
+          if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(info.address)) {
+            lanIp = info.address;
+            break;
+          }
+          if (!lanIp) lanIp = info.address;
+        }
+      }
+      if (lanIp && lanIp.startsWith("192.168.")) break;
+    }
+
+    const origin = lanIp ? `http://${lanIp}:${port}` : `${req.protocol}://${hostHeader || `localhost:${port}`}`;
+    res.json({ origin, lanIp, port, source: lanIp ? "lan" : "host" });
+  });
+
+  // Redeem a developer-issued renewal key to unlock an expired or suspended system
+  const renewalKeyLimiter = new BruteForceLimiter({
+    maxAttempts: 5,
+    windowMs: 15 * 60 * 1000,
+    lockMs: 15 * 60 * 1000,
+  });
+  router.post("/system/redeem-renewal-key", (req, res, next) => {
+    try {
+      const clientIp = getClientIp(req);
+      const limit = renewalKeyLimiter.check(clientIp, "renewal-key");
+      if (limit.blocked) {
+        throw new AppError(
+          `تم تجاوز الحد المسموح لمحاولات تفعيل مفتاح التجديد. يرجى الانتظار ${Math.ceil(limit.retryAfterSeconds / 60)} دقيقة.`,
+          429,
+          undefined,
+          "RATE_LIMITED"
+        );
+      }
+
+      const keyCode = String(req.body?.keyCode || "").trim().toUpperCase();
+      if (!keyCode) {
+        throw new ValidationError("يرجى إدخال مفتاح التجديد.");
+      }
+      const store = getStore();
+      const keyRecord = store.devPortal.license.renewalKeys.find(
+        (k) => k.keyCode.toUpperCase() === keyCode && !k.redeemedAt
+      );
+      if (!keyRecord) {
+        renewalKeyLimiter.recordFailure(clientIp, "renewal-key");
+        throw new ValidationError("مفتاح التجديد غير صالح أو تم استخدامه مسبقاً.");
+      }
+      renewalKeyLimiter.recordSuccess(clientIp, "renewal-key");
+
+      const now = new Date();
+      keyRecord.redeemedAt = now.toISOString();
+      keyRecord.redeemedByEmail = String(req.body?.email || "office-lockscreen").slice(0, 120);
+
+      const license = store.devPortal.license;
+      license.plan = keyRecord.plan;
+      license.startedAt = now.toISOString();
+      license.expiresAt = computeExpiryForPlan(keyRecord.plan, now);
+      license.killSwitchActive = false;
+      license.killSwitchReason = "";
+      license.updatedAt = now.toISOString();
+
+      appendAuditLog({
+        actorUserId: null,
+        action: "LICENSE_RENEWAL_KEY_REDEEMED",
+        entityName: "SystemLicense",
+        entityId: keyRecord.keyCode,
+        ipAddress: getClientIp(req),
+        newValues: { plan: license.plan, expiresAt: license.expiresAt },
+      });
+      saveStore();
+
+      res.json({
+        success: true,
+        policy: buildPublicRuntimePolicy(),
+        message: "تم تفعيل مفتاح التجديد وفتح النظام بنجاح.",
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Silent frontend telemetry error ingestion (rate-limited per IP, never leaks stack traces)
+  const telemetryRateMap = new Map<string, number[]>();
+  router.post("/telemetry/client-error", (req, res) => {
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const recent = (telemetryRateMap.get(ip) || []).filter((ts) => now - ts < 60_000);
+    if (recent.length >= 30) {
+      res.status(204).end();
+      return;
+    }
+    recent.push(now);
+    telemetryRateMap.set(ip, recent);
+
+    const allowedSources: TelemetryErrorSource[] = [
+      "FRONTEND_RUNTIME",
+      "FRONTEND_PROMISE",
+      "FRONTEND_REACT",
+      "FRONTEND_API",
+    ];
+    const source: TelemetryErrorSource = allowedSources.includes(req.body?.source)
+      ? req.body.source
+      : "FRONTEND_RUNTIME";
+
+    try {
+      recordTelemetryError({
+        source,
+        errorType: String(req.body?.errorType || "ClientError"),
+        message: String(req.body?.message || "Unknown client error"),
+        filePath: typeof req.body?.filePath === "string" ? req.body.filePath : "unknown",
+        functionName: typeof req.body?.functionName === "string" ? req.body.functionName : "<anonymous>",
+        lineNumber: typeof req.body?.lineNumber === "number" ? req.body.lineNumber : null,
+        columnNumber: typeof req.body?.columnNumber === "number" ? req.body.columnNumber : null,
+        route: typeof req.body?.route === "string" ? req.body.route : "/",
+        stackTrace: typeof req.body?.stackTrace === "string" ? req.body.stackTrace : "",
+        meta: req.body?.meta && typeof req.body.meta === "object" ? req.body.meta : undefined,
+      });
+    } catch {
+      // Never fail client telemetry calls
+    }
+    res.status(204).end();
+  });
+
+  // Automatic License & Kill-Switch Guard (blocks mutating agency operations with 423 Locked while preserving 100% of data)
+  router.use((req, res, next) => {
+    const pathLower = req.path.toLowerCase();
+    if (
+      pathLower.startsWith("/dev") ||
+      pathLower.startsWith("/auth") ||
+      pathLower.startsWith("/system") ||
+      pathLower.startsWith("/telemetry") ||
+      pathLower.startsWith("/health") ||
+      pathLower.startsWith("/account/support-access")
+    ) {
+      next();
+      return;
+    }
+
+    const store = getStore();
+    const evaluated = evaluateLicenseStatus(store.devPortal.license);
+    if (evaluated.isLocked && !["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase())) {
+      res.status(423).json({
+        code: "LICENSE_LOCKED",
+        lockReason: evaluated.lockReason,
+        error: store.devPortal.license.lockScreenTitleAr,
+        message: store.devPortal.license.lockScreenMessageAr,
+      });
+      return;
+    }
+    next();
+  });
+
+
+  registerAuthRoutes(router);
+  registerPublicRoutes(router);
+  registerIntegrationRoutes(router);
+
+  // -------------------------------------------------------------------------
+  // SSE Real-Time Sync Endpoint — keeps all clients in sync automatically
+  // -------------------------------------------------------------------------
+  router.get("/events", requireAuth as express.RequestHandler, (req, res) => {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no", // disable nginx buffering
+    });
+    res.write(":ok\n\n");
+
+    const auth = (req as unknown as { auth: { userId: string } }).auth;
+    const clientId = addSseClient(auth.userId, res);
+
+    req.on("close", () => {
+      // cleanup handled inside addSseClient's res.on("close")
+      void clientId;
+    });
+  });
+
+  // SSE heartbeat timer — keep connections alive through proxies (every 25s)
+  setInterval(() => {
+    heartbeatAllClients();
+  }, 25_000);
+
+  // -------------------------------------------------------------------------
+  // Auto-Broadcast Middleware — intercepts every successful mutation response
+  // and pushes a data-change event to all other SSE clients in the same office
+  // -------------------------------------------------------------------------
+  router.use((req, res, next) => {
+    if (["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase())) {
+      next();
+      return;
+    }
+    const originalJson = res.json.bind(res);
+    res.json = function (body: unknown) {
+      const result = originalJson(body);
+      // Only broadcast on success (2xx)
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        try {
+          const cleanPath = req.path.split("?")[0];
+          if (!cleanPath.startsWith("/auth/") && !cleanPath.startsWith("/telemetry/")) {
+            autoLogSuccessfulMutation(req, res, body);
+            const auth = (req as unknown as { auth?: { userId: string } }).auth;
+            const scope = cleanPath.split("/").filter(Boolean)[0] || "unknown";
+            const event: DataChangeEvent = {
+              scope,
+              method: req.method.toUpperCase(),
+              path: cleanPath,
+              timestamp: new Date().toISOString(),
+            };
+            broadcastDataChange(event, auth?.userId);
+            if (scope !== "audit-logs") {
+              broadcastDataChange({ ...event, scope: "audit-logs" }, auth?.userId);
+            }
+          }
+        } catch {
+          // never let broadcast errors break the response
+        }
+      }
+      return result;
+    } as typeof res.json;
+    next();
+  });
+
+  registerDashboardRoutes(router);
+  registerOfficeRoutes(router);
+  registerCandidateRoutes(router);
+  registerCustomerRoutes(router);
+  registerRequestRoutes(router);
+  registerInterviewRoutes(router);
+  registerProcedureRoutes(router);
+  registerFinanceRoutes(router);
+  registerDocumentRoutes(router);
+  registerReportRoutes(router);
+  registerNotificationRoutes(router);
+  registerSupportRoutes(router);
+  registerWhatsAppRoutes(router);
+  registerWhatsAppOpsRoutes(router);
+  registerEntityLogRoutes(router);
+  registerExcelRoutes(router);
+  void initWhatsAppAccounts();
+
+  // -------------------------------------------------------------------------
+  const assistantRouter = createAiRouter({
+    requireAuth,
+    getClientIp,
+    notifyManagement: (params) => {
+      const store = getStore();
+      const targetRoleIds = new Set(
+        store.roles
+          .filter((r) =>
+            ["General Manager", "Supervisor", "Operations Manager"].includes(r.name)
+          )
+          .map((r) => r.id)
+      );
+      const recipients = store.users
+        .filter(
+          (u) =>
+            u.status === "ACTIVE" &&
+            !u.deletedAt &&
+            (u.id === store.office.ownerId || u.roleIds.some((rid) => targetRoleIds.has(rid)))
+        )
+        .map((u) => u.id);
+      createNotification({
+        userIds: recipients,
+        titleAr: params.titleAr,
+        titleEn: params.titleEn,
+        bodyAr: params.bodyAr,
+        bodyEn: params.bodyEn,
+        priority: params.priority,
+        category: params.category,
+        linkedSection: params.linkedSection,
+        isSystemSmartAlert: true,
+      });
+    },
+  });
+  startWatchdogScheduler();
+
+  router.get("/watchdog/findings", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage", "reports:view"]);
+      res.json({ findings: scanWatchdogFindings() });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/watchdog/run", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage"]);
+      res.json(runWatchdogSweep(true));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/watchdog/accountability", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage", "reports:view"]);
+      res.json(computeEmployeeAccountabilityMetrics());
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/bot/forensic-audit", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage"]);
+      const limit = Number(req.query.limit || 100);
+      res.json({ records: queryBotForensicAudit({ limit: Number.isFinite(limit) ? limit : 100 }) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/reports/executive-digest", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["reports:view"]);
+      const from = typeof req.query.from === "string" ? req.query.from : undefined;
+      const to = typeof req.query.to === "string" ? req.query.to : undefined;
+      res.json(generateDailyExecutiveDigest({ from, to }));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/bot/control-center", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage"]);
+      const store = getStore();
+      res.json({
+        digest: generateDailyExecutiveDigest(),
+        forensicAudit: queryBotForensicAudit({ limit: 50 }),
+        actionRegistry: listRegisteredBotActions(),
+        watchdogFindings: scanWatchdogFindings(),
+        memoryNotes: listBotMemoryNotes({ userId: req.auth!.user.id, limit: 50 }),
+        supervisor: getSupervisorHealthSnapshot(),
+        learnedPatterns: listLearnedPatterns(),
+        predictiveAlerts: generatePredictiveAlerts(),
+        workflows: listWorkflowExecutions(40),
+        operatingMode: store.botOperatingMode || "DIRECT_COMMAND",
+        maintenanceMode: Boolean(store.botMaintenanceMode),
+        aiProviderConfigured: Boolean(process.env.GEMINI_API_KEY?.trim() || store.aiSettings?.encryptedApiKey),
+        engineConfig: getPublicBotEngineConfig(),
+        episodicMemory: queryEpisodicMemory({ limit: 30 }),
+        taughtSynonyms: listTaughtSynonyms(),
+        learnedSkills: store.botLearnedSkills || [],
+        knowledgeSources: searchInstitutionalKnowledge("", 50),
+        internalLogs: queryBotInternalLog({ limit: 80 }),
+        employeeTasks: listBotEmployeeTasks({ isManager: true }),
+        auditableThreads: listAuditableEmployeeThreads({
+          userId: req.auth!.userId,
+          userName: req.auth!.user.fullName,
+          isOwner: req.auth!.isOwner,
+          roles: req.auth!.roles,
+          permissions: req.auth!.permissions as string[],
+        }),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/bot/conversations/new", requireAuth, (req, res, next) => {
+    try {
+      const prevId = typeof req.body?.previousThreadId === "string" ? req.body.previousThreadId : "";
+      const result = prevId
+        ? finalizeAndEnqueueConversation({
+            previousThreadId: prevId,
+            actorUserId: req.auth!.userId,
+            actorName: req.auth!.user.fullName,
+          })
+        : { finalized: false, queuedJobId: null };
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/bot/internal-log", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage", "audit:view"]);
+      const logs = queryBotInternalLog({
+        eventCategory: typeof req.query.category === "string" ? req.query.category : undefined,
+        userId: typeof req.query.userId === "string" ? req.query.userId : undefined,
+        status: typeof req.query.status === "string" ? req.query.status : undefined,
+        q: typeof req.query.q === "string" ? req.query.q : undefined,
+        limit: Number(req.query.limit || 80),
+      });
+      res.json({ logs });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/bot/skills", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage", "assistant:settings:manage"]);
+      res.json({ skills: getStore().botLearnedSkills || [] });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch("/bot/skills/:id", requireAuth, (req, res, next) => {
+    try {
+      if (!req.auth!.isOwner && !req.auth!.roles.includes("General Manager")) {
+        res.status(403).json({ error: "إدارة المهارات مقصورة على المالك أو المدير العام" });
+        return;
+      }
+      const action = req.body?.action as "APPROVE" | "SUSPEND" | "REACTIVATE" | "ARCHIVE" | "ROLLBACK";
+      const updated = updateBotSkillState({
+        skillId: req.params.id,
+        action,
+        actorUserId: req.auth!.userId,
+        actorName: req.auth!.user.fullName,
+      });
+      if (!updated) {
+        res.status(404).json({ error: "المهارة غير موجودة" });
+        return;
+      }
+      res.json({ skill: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/bot/knowledge", requireAuth, (req, res, next) => {
+    try {
+      const q = typeof req.query.q === "string" ? req.query.q : "";
+      res.json({ sources: searchInstitutionalKnowledge(q, 50) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/bot/knowledge/sync", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage", "assistant:settings:manage"]);
+      const sources = syncInstitutionalKnowledgeBase(req.auth!.user.fullName);
+      res.json({ count: sources.length, sources });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/bot/tasks", requireAuth, (req, res, next) => {
+    try {
+      const isManager =
+        req.auth!.isOwner ||
+        req.auth!.roles.includes("General Manager") ||
+        req.auth!.permissions.includes("employees:view");
+      const statusFilter = typeof req.query.status === "string" ? req.query.status : undefined;
+      res.json({
+        tasks: listBotEmployeeTasks({
+          userId: req.auth!.userId,
+          isManager: req.query.scope === "all" && isManager,
+          statusFilter,
+        }),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/bot/tasks", requireAuth, (req, res, next) => {
+    try {
+      const isManager =
+        req.auth!.isOwner ||
+        req.auth!.roles.includes("General Manager") ||
+        req.auth!.permissions.includes("employees:view");
+      const store = getStore();
+      const targetUserId = isManager && req.body?.assigneeUserId ? String(req.body.assigneeUserId) : req.auth!.userId;
+      const targetUser = store.users.find((u) => u.id === targetUserId);
+      const task = createBotEmployeeTask({
+        title: String(req.body?.title || ""),
+        description: String(req.body?.description || ""),
+        assigneeUserId: targetUserId,
+        assigneeName: targetUser?.fullName || req.auth!.user.fullName,
+        creatorUserId: req.auth!.userId,
+        creatorName: req.auth!.user.fullName,
+        priority: req.body?.priority || "NORMAL",
+        dueDate: String(req.body?.dueDate || new Date(Date.now() + 86_400_000).toISOString()),
+        entityType: req.body?.entityType || null,
+        entityCode: req.body?.entityCode || null,
+        source: isManager ? "MANUAL" : "BOT_WORKFLOW",
+      });
+      res.status(201).json({ task });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch("/bot/tasks/:id/complete", requireAuth, (req, res, next) => {
+    try {
+      const isManager = req.auth!.isOwner || req.auth!.roles.includes("General Manager");
+      const evidence = String(req.body?.evidence || "").trim();
+      if (!evidence) {
+        res.status(400).json({ error: "يلزم إدخال مرجع أو إثبات إتمام المهمة" });
+        return;
+      }
+      const task = completeBotEmployeeTask({
+        taskId: req.params.id,
+        actorUserId: req.auth!.userId,
+        actorName: req.auth!.user.fullName,
+        evidence,
+        isManager,
+      });
+      if (!task) {
+        res.status(404).json({ error: "المهمة غير موجودة" });
+        return;
+      }
+      res.json({ task });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/bot/audit-conversations", requireAuth, (req, res, next) => {
+    try {
+      const authorized =
+        req.auth!.isOwner ||
+        req.auth!.roles.includes("General Manager") ||
+        req.auth!.permissions.includes("audit:view");
+      if (!authorized) {
+        res.status(403).json({ error: "غير مصرح بمراجعة محادثات الموظفين" });
+        return;
+      }
+      const threads = listAuditableEmployeeThreads({
+        userId: req.auth!.userId,
+        userName: req.auth!.user.fullName,
+        isOwner: req.auth!.isOwner,
+        roles: req.auth!.roles,
+        permissions: req.auth!.permissions as string[],
+      });
+      res.json({ threads });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/bot/audit-conversations/:threadId", requireAuth, (req, res, next) => {
+    try {
+      const authorized =
+        req.auth!.isOwner ||
+        req.auth!.roles.includes("General Manager") ||
+        req.auth!.permissions.includes("audit:view");
+      if (!authorized) {
+        res.status(403).json({ error: "غير مصرح بمراجعة محادثة الموظف" });
+        return;
+      }
+      const filter =
+        req.query.filter === "IMPORTANT" || req.query.filter === "NOTES" ? req.query.filter : "ALL";
+      const data = readAuditedThreadMessages({
+        actorUserId: req.auth!.userId,
+        actorName: req.auth!.user.fullName,
+        isOwner: req.auth!.isOwner,
+        roles: req.auth!.roles,
+        permissions: req.auth!.permissions as string[],
+        ipAddress: getClientIp(req),
+        threadId: req.params.threadId,
+        filter,
+      });
+      if (!data) {
+        res.status(404).json({ error: "المحادثة غير موجودة" });
+        return;
+      }
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/bot/presence", requireAuth, (req, res, next) => {
+    try {
+      res.json(getBotFloatingPresence(req.auth!.userId));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch("/bot/synonyms/:id", requireAuth, (req, res, next) => {
+    try {
+      if (!req.auth!.isOwner) {
+        res.status(403).json({ error: "اعتماد المرادفات المتعلّمة مقصور على مالك المكتب فقط" });
+        return;
+      }
+      const status = req.body?.status === "APPROVED" ? "APPROVED" : "DISABLED";
+      const updated = reviewTaughtSynonym(req.params.id, status);
+      if (!updated) {
+        res.status(404).json({ error: "المرادف غير موجود" });
+        return;
+      }
+      res.json({ synonym: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/bot/supervisor/health", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage"]);
+      res.json(getSupervisorHealthSnapshot());
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/bot/supervisor/maintenance", requireAuth, (req, res, next) => {
+    try {
+      if (!req.auth!.isOwner) {
+        res.status(403).json({ error: "تفعيل أو إيقاف وضع الصيانة مقصور على مالك المكتب فقط" });
+        return;
+      }
+      const enabled = Boolean(req.body?.enabled);
+      const result = setSupervisorMaintenanceMode({
+        enabled,
+        actorUserId: req.auth!.userId,
+        actorRole: "OWNER",
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/bot/operating-mode", requireAuth, (req, res, next) => {
+    try {
+      if (!req.auth!.isOwner) {
+        res.status(403).json({ error: "تغيير وضع التشغيل الذاتي مقصور على مالك المكتب فقط" });
+        return;
+      }
+      const schema = z.object({
+        mode: z.enum(["DIRECT_COMMAND", "AUTOPILOT_24_7", "STRICT_AUDITOR", "LOCAL_SOVEREIGN"]),
+      });
+      const parsed = schema.parse(req.body);
+      const store = getStore();
+      store.botOperatingMode = parsed.mode;
+      saveStore();
+      res.json({ ok: true, operatingMode: parsed.mode });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/bot/learning/run", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage"]);
+      const out = runSelfLearningCycle();
+      res.json({ ok: true, ...out, patterns: listLearnedPatterns() });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch("/bot/learning/patterns/:id", requireAuth, (req, res, next) => {
+    try {
+      if (!req.auth!.isOwner) {
+        res.status(403).json({ error: "اعتماد أو رفض الأنماط المتعلّمة مقصور على مالك المكتب" });
+        return;
+      }
+      const schema = z.object({
+        status: z.enum(["APPROVED", "REJECTED"]),
+        summaryAr: z.string().trim().min(3).max(500).optional(),
+      });
+      const parsed = schema.parse(req.body);
+      const updated = reviewLearnedPattern({
+        id: String(req.params.id),
+        status: parsed.status,
+        summaryAr: parsed.summaryAr,
+        reviewerUserId: req.auth!.userId,
+      });
+      if (!updated) {
+        res.status(404).json({ error: "النمط غير موجود" });
+        return;
+      }
+      res.json({ ok: true, pattern: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete("/bot/learning/patterns/:id", requireAuth, (req, res, next) => {
+    try {
+      if (!req.auth!.isOwner) {
+        res.status(403).json({ error: "حذف الأنماط المتعلّمة مقصور على مالك المكتب" });
+        return;
+      }
+      const deleted = deleteLearnedPattern(String(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: "النمط غير موجود" });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/bot/workflows/:id/retry", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage"]);
+      const wf = retryWorkflowExecution(String(req.params.id));
+      if (!wf) {
+        res.status(404).json({ error: "تدفق العمل غير موجود" });
+        return;
+      }
+      res.json({ ok: true, workflow: wf });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/bot/workflows/:id/cancel", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage"]);
+      const wf = cancelWorkflowExecution(String(req.params.id), req.auth!.userId);
+      if (!wf) {
+        res.status(404).json({ error: "تدفق العمل غير موجود" });
+        return;
+      }
+      res.json({ ok: true, workflow: wf });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/bot/brain/plan", requireAuth, (req, res, next) => {
+    try {
+      const text = String(req.body?.text || "").trim();
+      if (!text) {
+        res.status(400).json({ error: "النص مطلوب" });
+        return;
+      }
+      const threadId = String(req.body?.threadId || "default");
+      const store = getStore();
+      const mode = store.botOperatingMode === "LOCAL_SOVEREIGN" ? "OFFLINE-CORE" : "LOCAL-FIRST";
+      const plan = planOperationalCommand(text, mode);
+      const contextResolution = resolveContextualReference({
+        userId: req.auth!.userId,
+        threadId,
+        rawText: text,
+      });
+      res.json({ plan, contextResolution });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/bot/memory", requireAuth, (req, res, next) => {
+    try {
+      assertPerm(req.auth!, ["office:manage"]);
+      const schema = z.object({
+        scope: z.enum(["USER", "ENTITY", "OFFICE_POLICY"]).default("OFFICE_POLICY"),
+        entityType: z.string().optional(),
+        entityId: z.string().optional(),
+        factType: z
+          .enum(["CONFIRMED_FACT", "HISTORICAL_DECISION", "OPERATIONAL_PREFERENCE"])
+          .default("CONFIRMED_FACT"),
+        content: z.string().min(3).max(600),
+        sourceRef: z.string().optional(),
+      });
+      const body = schema.parse(req.body);
+      const note = saveBotMemoryNote({
+        userId: req.auth!.user.id,
+        scope: body.scope,
+        entityType: body.entityType || null,
+        entityId: body.entityId || null,
+        factType: body.factType,
+        content: body.content,
+        sourceRef: body.sourceRef || null,
+      });
+      res.json({ note });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.use("/ai", assistantRouter);
+  router.use("/assistant", assistantRouter);
+
+  // Centralized Error Handler (No stack trace leaks; silently records backend telemetry for Developer Portal)
+  router.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof AppError) {
+      res.status(err.statusCode).json({
+        error: err.userMessage,
+        code: err.code,
+        fieldErrors: err instanceof ValidationError ? err.fieldErrors : undefined,
+      });
+      return;
+    }
+    if (err instanceof z.ZodError) {
+      res.status(400).json({
+        error: err.issues[0]?.message || "بيانات الإدخال غير صالحة",
+        code: "VALIDATION_ERROR",
+      });
+      return;
+    }
+    try {
+      const parsed = parseBackendErrorStack(err);
+      recordTelemetryError({
+        source: "BACKEND_API",
+        errorType: parsed.errorType,
+        message: parsed.message,
+        filePath: parsed.filePath,
+        functionName: parsed.functionName,
+        lineNumber: parsed.lineNumber,
+        columnNumber: parsed.columnNumber,
+        route: `${req.method} ${req.originalUrl || req.path}`,
+        stackTrace: parsed.stackTrace,
+      });
+    } catch {
+      // Never cascade telemetry logging errors
+    }
+    console.error("[ESNAD2 API ERROR]", err instanceof Error ? err.message : "Unknown");
+    res.status(500).json({ error: "حدث خطأ داخلي في النظام", code: "INTERNAL_ERROR" });
+  });
+
+  return router;
+}
